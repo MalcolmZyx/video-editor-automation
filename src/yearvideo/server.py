@@ -30,6 +30,7 @@ from .pipeline import (
     add_layer,
     add_song,
     build_timeline,
+    duplicate_items,
     insert_card,
     item_src,
     list_songs,
@@ -113,7 +114,8 @@ class Review:
                 raise StaleError(
                     "stale: this month was changed in another window or tab. Reload the page to see the latest."
                 )
-            tl.pop("restored_from_backup", None)  # a one-time notice for the browser, never stored in the file
+            for k in ("restored_from_backup", "_new_ids"):  # one-time notices for the browser, never stored in the file
+                tl.pop(k, None)
             tl = replan(tl)
             tl["rev"] = on_disk + 1
             save_timeline(tl, self.path)
@@ -672,6 +674,12 @@ def make_handler(app: App):
                     tl = body["timeline"] if "timeline" in body else rv.timeline()
                     act = body.get("action")
                     self._json(rv.save(set_manual_timing(tl, act == "on", release=act == "release")))
+                elif u.path == "/api/duplicate":
+                    tl = body["timeline"] if "timeline" in body else rv.timeline()
+                    new = duplicate_items(tl, [str(i) for i in body.get("ids", [])])
+                    saved = rv.save(tl)
+                    saved["_new_ids"] = new  # the browser selects the copies; never stored (see Review.save)
+                    self._json(saved)
                 elif u.path == "/api/split":
                     tl = body["timeline"] if "timeline" in body else rv.timeline()
                     self._json(rv.save(split_item(tl, float(body["at"]))))

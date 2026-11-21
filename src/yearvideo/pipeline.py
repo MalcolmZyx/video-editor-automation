@@ -213,6 +213,7 @@ def _base_item(item_id: str, kind: str) -> dict:
         "has_audio": False,
         "keep_audio": None,  # videos: None = follow sound.keep_video_sound, True/False = force
         "audio_volume": 1.0,  # videos: multiplier on sound.video_volume for this clip
+        "speed": 1.0,  # videos: playback speed (0.25 = slow motion, 2 = double speed)
         "fade_in": None,  # seconds to fade in from the fade colour; None = automatic
         "fade_out": None,  # seconds to fade out to the fade colour; None = automatic
         "transition_type": None,  # how this item leads into the next; None = month default
@@ -224,6 +225,40 @@ def _base_item(item_id: str, kind: str) -> dict:
 def item_src(it: dict) -> str:
     """Which file a photo/clip plays: its own id unless it is a piece split off another item."""
     return it.get("src") or it["id"]
+
+
+def item_speed(it: dict) -> float:
+    """How fast a clip plays (1 = normal). Only videos can change speed."""
+    return _num(it.get("speed"), 0.25, 4, 1.0) if it.get("kind") == "video" else 1.0
+
+
+def duplicate_items(tl: dict, ids: list[str]) -> list[str]:
+    """Copy items right after the last of them (in timeline order); returns the new ids.
+
+    A copy of a photo/clip plays the same file (it points at it with `src`), so no file is duplicated.
+    """
+    tl = replan(tl)
+    chosen = [i for i in tl["items"] if i["id"] in ids]
+    if not chosen:
+        raise ValueError("nothing to duplicate")
+    at = max(tl["items"].index(i) for i in chosen) + 1
+    copies = []
+    for it in chosen:
+        c = deepcopy(it)
+        if it["kind"] == "card":
+            c["id"] = f"__card_{uuid.uuid4().hex[:6]}"
+        else:
+            c["src"] = item_src(it)
+            c["id"] = f"{it['id'].split('#')[0]}#{uuid.uuid4().hex[:6]}"
+        c["keep"], c["drop_reason"] = True, None
+        c["duration_override"] = round(it["duration"], 3) if it.get("duration") else it["duration_override"]
+        if it["kind"] == "video":
+            c["src_in_auto"] = False  # the copy plays exactly the part the original shows
+        for k in ("start", "duration", "theme", "theme_n"):
+            c.pop(k, None)
+        copies.append(c)
+    tl["items"][at:at] = copies
+    return [c["id"] for c in copies]
 
 
 def split_item(tl: dict, at: float) -> dict:
@@ -245,7 +280,7 @@ def split_item(tl: dict, at: float) -> dict:
     if it["kind"] != "card":
         second["src"] = item_src(it)
     if it["kind"] == "video":
-        second["src_in"] = round((it.get("src_in") or 0.0) + off, 3)
+        second["src_in"] = round((it.get("src_in") or 0.0) + off * item_speed(it), 3)
         second["src_in_auto"] = it["src_in_auto"] = False  # both halves now play exactly what they show
     second["duration_override"] = round(it["duration"] - off, 3)
     second["fade_in"] = None
@@ -399,10 +434,17 @@ def sanitize(tl: dict) -> None:
             else:
                 i[k] = None
         i["audio_volume"] = _num(i.get("audio_volume"), 0, 4, 1.0)
+        i["speed"] = item_speed(i)
         i["src_in"] = _num(i.get("src_in"), 0, 86400, 0.0)
     for c in tl.get("captions", []):
         c["start"] = _num(c.get("start"), 0, 86400, 0.0)
         c["end"] = max(_num(c.get("end"), 0, 86400, c["start"] + 3), c["start"] + 0.1)
+
+
+def _playable(i: dict):
+    """How long a clip plays at its speed (a 10 s clip at 2x is 5 s of video)."""
+    d = i["source_duration"]
+    return d / item_speed(i) if d else d
 
 
 def replan(tl: dict) -> dict:
@@ -410,7 +452,7 @@ def replan(tl: dict) -> dict:
     _fill_defaults(tl)
     sanitize(tl)
     items = [
-        Item(i["id"], i["kind"], i["source_duration"], i["duration_override"], i["keep"])
+        Item(i["id"], i["kind"], _playable(i), i["duration_override"], i["keep"])
         for i in tl["items"]
     ]
     by_file = {t["file"]: t for t in tl["tracks"]}
@@ -454,7 +496,7 @@ def replan(tl: dict) -> dict:
         p = planned.get(i["id"])
         i["start"], i["duration"] = (p.start, p.duration) if p else (None, None)
         if p and i["kind"] == "video" and i.get("src_in_auto") and i.get("scores"):
-            i["src_in"] = pick_start(i["scores"], p.duration, i["source_duration"])
+            i["src_in"] = pick_start(i["scores"], p.duration * item_speed(i), i["source_duration"])
     tl["audio"] = [
         {"file": by_id[a.track_id]["file"], "start": a.start, "end": a.end, "fade_out": a.fade_out}
         for a in plan.audio

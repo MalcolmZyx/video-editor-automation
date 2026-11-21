@@ -96,3 +96,35 @@ In **Month settings → Lengths**, tick **Manual timing** and nothing is stretch
 more: every picture/clip keeps the length it has (turning it on pins the current lengths, so nothing visibly
 changes) and the month is as long as the pictures add up to. A shorter song just ends; a longer one is cut. The top
 status line shows music vs picture length. **Release all lengths** goes back to automatic fitting.
+
+### Selecting several clips, copies and speed
+
+**Ctrl+click** adds or removes a clip from the selection and **Shift+click** selects a range (on the timeline or on the
+storyboard pictures); **Ctrl+A** selects every clip and **Esc** clears. With several selected, the right-hand panel
+can duplicate, copy or remove them all and set one length, speed or clip-sound setting for all at once.
+**Ctrl+D** duplicates right after the clip(s); **Ctrl+C** then **Ctrl+V** pastes at the playhead. A copy plays the same
+file (nothing is duplicated on disk) and has its own length, trim, fades and captions.
+
+Videos have a **speed** (0.25× slow motion to 4× fast) on their storyboard card and in the right-hand panel. A sped-up
+clip shows the same footage in less time and its sound follows the speed. Photos and colour cards have no speed.
+
+## Media panel, borrowing and combined months
+
+The **Media** section lists every photo/clip of every month. Drag one onto the Clips row (or double-click it, or tick
+several and press **Add**) to use it in this month: the file is moved into this month's folder and remembered as
+borrowed from its home month. Removing it again (untick *keep*, Delete, or **Send back**) moves the file back home
+instead of leaving it in Dropped; **Send borrowed back** in the Dropped header does that for older leftovers.
+Songs in the year's `UNASSIGNED-MUSIC` folder can be moved into a month's music folder from the Music panel.
+
+**Combine months** (month banner) edits two or more months as one month that replaces them in the year video. The
+files stay in their own folders; **Split back** undoes it. **Build year video** (top) renders every month that changed
+and joins them. A month is re-rendered when its plan, any of its photos/clips or any song it plays is newer than its
+`month.mp4`, so changing a source file of a combined month is picked up too.
+
+## Safety
+
+Every save is atomic with a `.bak` copy, edits are also kept as a draft in the browser, and a save that fails is
+retried (nothing is lost). A second window editing the same month is refused rather than overwritten. Re-scans are
+cached (`.yv_cache.json`), the editor's own `month.mp4`/`year.mp4` are never picked up as source clips, and renders
+write to a temporary `.part` file first so a failed render never replaces a good video. The bell in the header keeps
+every notification until you delete it.

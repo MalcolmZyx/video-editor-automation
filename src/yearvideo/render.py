@@ -18,7 +18,7 @@ from PIL import Image, ImageOps
 from .combine import resolve_src
 from .ingest import find_tool
 from .overlays import make_caption_image, make_card_image
-from .pipeline import item_src, song_path
+from .pipeline import item_speed, item_src, song_path
 
 ENCODERS = {
     "libx264": ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"],
@@ -72,6 +72,19 @@ def _fit(w: int, h: int, fps: int) -> str:
         f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
         f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p"
     )
+
+
+def tempo_filters(speed: float) -> str:
+    """ffmpeg audio filters that play sound `speed` times faster (each atempo only handles 0.5x to 2x)."""
+    parts = []
+    while speed > 2.0:
+        parts.append("atempo=2.0")
+        speed /= 2.0
+    while speed < 0.5:
+        parts.append("atempo=0.5")
+        speed /= 0.5
+    parts.append(f"atempo={speed:.4f}")
+    return ",".join(parts)
 
 
 def month_fades(tl: dict, it: dict, n: int, count: int) -> tuple[float, float]:
@@ -160,10 +173,12 @@ def audio_graph(
 
     mix = ["[mus]"]
     for j, it in enumerate(i for i in items if wants_clip_sound(tl, i)):
-        inputs += ["-ss", f"{it['src_in']:.3f}", "-t", f"{it['duration']:.3f}", "-i", str(resolve_src(month_dir, item_src(it)))]
+        sp = item_speed(it)
+        inputs += ["-ss", f"{it['src_in']:.3f}", "-t", f"{it['duration'] * sp:.3f}", "-i", str(resolve_src(month_dir, item_src(it)))]
         ms = round(it["start"] * 1000)
         vol = snd["video_volume"] * it.get("audio_volume", 1.0)
-        chains.append(f"[{idx}:a]aformat=channel_layouts=stereo,volume={vol},adelay={ms}:all=1[c{j}]")
+        tempo = f"{tempo_filters(sp)}," if sp != 1 else ""
+        chains.append(f"[{idx}:a]aformat=channel_layouts=stereo,{tempo}volume={vol},adelay={ms}:all=1[c{j}]")
         mix.append(f"[c{j}]")
         idx += 1
     if len(mix) > 1:
@@ -229,22 +244,25 @@ def render_month(
                 return "img", _upright(resolve_src(month_dir, item_src(it)), work)
             return "vid", resolve_src(month_dir, item_src(it))
 
-        def inputs_for(n: int, offset: float, dur: float) -> tuple[list[str], str]:
-            """Input args + padding filter giving `dur` seconds of item n starting `offset` into it.
+        def inputs_for(n: int, offset: float, dur: float) -> tuple[list[str], str, str]:
+            """Input args, a speed filter (goes first) and a padding filter (goes last) giving `dur` seconds
+            of item n starting `offset` seconds into it (as played, so after any speed change).
 
             Offsets before the start of a clip repeat its first frame; offsets past its end repeat the last.
             """
             kind, path = source(n)
             if kind == "img":
-                return ["-loop", "1", "-framerate", str(fps), "-t", f"{dur:.3f}", "-i", str(path)], ""
+                return ["-loop", "1", "-framerate", str(fps), "-t", f"{dur:.3f}", "-i", str(path)], "", ""
             it = items[n]
-            raw = it["src_in"] + offset
-            lead, ss = max(0.0, -raw), max(0.0, raw)
+            sp = item_speed(it)
+            raw = it["src_in"] + offset * sp
+            lead, ss = max(0.0, -raw) / sp, max(0.0, raw)
             limit = it.get("source_duration")
             need = dur - lead
-            take = min(need, limit - ss) if limit else need
-            if take <= 0.05:  # asked for something beyond the clip: hold its final frame
-                ss, take = max(0.0, (limit or 0) - 0.1), 0.1
+            take_src = min(need * sp, limit - ss) if limit else need * sp
+            if take_src <= 0.05:  # asked for something beyond the clip: hold its final frame
+                ss, take_src = max(0.0, (limit or 0) - 0.1), 0.1
+            take = take_src / sp
             tail = max(0.0, need - take)
             pads = []
             if lead > 0:
@@ -252,7 +270,8 @@ def render_month(
             if tail > 0:
                 pads.append(f"stop_mode=clone:stop_duration={tail + 0.1:.3f}")
             extra = f",tpad={':'.join(pads)}" if pads else ""
-            return ["-ss", f"{ss:.3f}", "-t", f"{take:.3f}", "-i", str(path)], extra
+            pre = f"setpts=(PTS-STARTPTS)/{sp:.4f}," if sp != 1 else ""
+            return ["-ss", f"{ss:.3f}", "-t", f"{take_src:.3f}", "-i", str(path)], pre, extra
 
         clips: list[Path] = []
         for n, it in enumerate(items):
@@ -260,8 +279,8 @@ def render_month(
             t_out, a_out = (trans[n][1], trans[n][2]) if n < count - 1 else (0.0, 0.5)
             u0 = (1 - a_in) * t_in  # the first part of this item is already on screen in the incoming blend
             body = it["duration"] - u0 - a_out * t_out
-            inp, extra = inputs_for(n, u0, body)
-            vf = _fit(w, h, fps) + extra
+            inp, pre, extra = inputs_for(n, u0, body)
+            vf = pre + _fit(w, h, fps) + extra
             f_in, f_out = month_fades(tl, it, n, count)
             f_in = 0.0 if t_in else min(f_in, body)
             f_out = 0.0 if t_out else min(f_out, body)
@@ -274,11 +293,11 @@ def render_month(
             clips.append(clip)
             if n < count - 1 and t_out > 0:  # blend the end of this item into the start of the next
                 typ, secs, a = trans[n]
-                a_in, a_x = inputs_for(n, it["duration"] - a * secs, secs)
-                b_in, b_x = inputs_for(n + 1, -a * secs, secs)
+                a_in, a_pre, a_x = inputs_for(n, it["duration"] - a * secs, secs)
+                b_in, b_pre, b_x = inputs_for(n + 1, -a * secs, secs)
                 graph = (
-                    f"[0:v]{_fit(w, h, fps)}{a_x},setpts=PTS-STARTPTS[a];"
-                    f"[1:v]{_fit(w, h, fps)}{b_x},setpts=PTS-STARTPTS[b];"
+                    f"[0:v]{a_pre}{_fit(w, h, fps)}{a_x},setpts=PTS-STARTPTS[a];"
+                    f"[1:v]{b_pre}{_fit(w, h, fps)}{b_x},setpts=PTS-STARTPTS[b];"
                     f"[a][b]xfade=transition={typ}:duration={secs:.3f}:offset=0,format=yuv420p[v]"
                 )
                 tclip = work / f"trans_{n:04d}.mp4"

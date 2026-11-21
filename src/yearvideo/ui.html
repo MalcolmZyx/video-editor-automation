@@ -217,7 +217,8 @@
 
   <section class="sec" data-sec="dropped">
     <h2><button class="tg" title="Collapse / expand">▾</button><span class="ttl" id="dh">Dropped</span>
-      <button id="btnRestoreAll" title="Put every dropped picture back into the video">Restore all</button></h2>
+      <button id="btnRestoreAll" title="Put every dropped picture back into the video">Restore all</button>
+      <button id="btnReturnDropped" style="display:none" title="Move the dropped pictures that were borrowed from other months back to those months">Send borrowed back</button></h2>
     <div class="body"><div id="dropped" class="grid"></div></div>
   </section>
 
@@ -315,6 +316,7 @@ const INFO = {
   manual_len: "The length of the month in manual music mode. The photos and clips are re-timed to fit this length. Dragging a song in the timeline no longer changes it, so you can slide music around freely. 'Follow the music' sets the length to where your music ends.",
   keep_item: "Untick to leave this out of the video. It stays in the Dropped list so you can restore it.",
   len_item: "How long this shows. Empty = automatic: the editor chooses so the month fits the music (within your Lengths settings). The grey text shows what it is using right now.",
+  speed_item: "How fast this clip plays: 0.5 = slow motion, 2 = double speed. A sped-up clip shows the same footage in less time, so it gets shorter; sound follows the speed. Photos and colour cards cannot change speed.",
   trim: "Opens the clip so you can pick exactly where it starts and ends while watching it. 'Auto' = the editor picks the best moment for you.",
   sound_item: "default: follow the month setting. keep: play this clip's own sound quietly under the music. mute: no clip sound. The number multiplies the clip's loudness.",
   fade_item: "Fade this item in from / out to the fade colour (seconds). Empty = automatic: only the first item of the month fades in and only the last fades out. Ignored where a cross-fade/transition already blends two items.",
@@ -371,6 +373,9 @@ const hex = (c) => /^#[0-9a-f]{6}$/i.test(c) ? c : ({black:'#000000', white:'#ff
 const isrc = (it) => it.src || it.id;
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const uid = () => Math.random().toString(16).slice(2, 10);
+let msel = new Set(), clipboard = null;                       // several selected clips (Ctrl/Shift+click); the copy buffer
+const isSel = (id) => (sel && sel.type === 'item' && sel.id === id) || msel.has(id);
+const selIds = () => msel.size > 1 ? [...msel] : (sel && sel.type === 'item' ? [sel.id] : []);
 
 // ---- notification centre: nothing is removed until the user deletes it (kept in this browser)
 let notifs = [];
@@ -476,6 +481,8 @@ function showKeys() {
     <tr><td>Space</td><td>Play / pause</td></tr><tr><td>← →</td><td>Move the playhead 1 s (Shift: 5 s)</td></tr>
     <tr><td>↑ ↓</td><td>Jump to the previous / next cut</td></tr><tr><td>Home / End</td><td>Start / end of the video</td></tr>
     <tr><td>S</td><td>Split the picture/clip under the playhead</td></tr><tr><td>Delete / Backspace</td><td>Remove the selected item</td></tr>
+    <tr><td>Ctrl+click / Shift+click</td><td>Select several clips (add one / a range)</td></tr><tr><td>Ctrl+A</td><td>Select every clip</td></tr>
+    <tr><td>Ctrl+D</td><td>Duplicate the selected clip(s)</td></tr><tr><td>Ctrl+C / Ctrl+V</td><td>Copy, then paste at the playhead</td></tr>
     <tr><td>Ctrl+Z</td><td>Undo</td></tr><tr><td>Ctrl+Y / Ctrl+Shift+Z</td><td>Redo</td></tr><tr><td>Ctrl+S</td><td>Save now</td></tr>
     <tr><td>+ / − / 0</td><td>Zoom the timeline in / out / fit</td></tr><tr><td>Ctrl+mouse wheel</td><td>Zoom the timeline</td></tr>
     <tr><td>Esc</td><td>Deselect / close</td></tr><tr><td>Double-click a clip</td><td>Trim it (videos)</td></tr>
@@ -495,7 +502,15 @@ function deleteSelected() {
   if (sel.type === 'mc') return removeClip(sel.id);
   if (sel.type === 'cap') tl.captions = tl.captions.filter(x => x.id !== sel.id);
   else if (sel.type === 'join') { const it = tl.items.find(x => x.id === sel.id); if (it) { it.transition_type = 'cut'; it.transition_out = 0; } }
-  else if (sel.type === 'item') { const it = tl.items.find(x => x.id === sel.id); if (it && borrowedFrom(it)) { sel = null; return returnBorrowed([it.id]); } if (it) { if (it.kind === 'card') tl.items = tl.items.filter(x => x !== it); else it.keep = false; } }
+  else if (sel.type === 'item') {
+    const back = [];
+    for (const id of selIds()) {
+      const it = tl.items.find(x => x.id === id); if (!it) continue;
+      if (borrowedFrom(it)) back.push(id); else if (it.kind === 'card') tl.items = tl.items.filter(x => x !== it); else it.keep = false;
+    }
+    sel = null; msel = new Set();
+    if (back.length) return returnBorrowed(back);
+  }
   sel = null; drawInspector(); saveSoon();
 }
 const kept = () => tl.items.filter(x => x.keep && x.duration);
@@ -523,6 +538,10 @@ document.addEventListener('keydown', (e) => {
   const ae = document.activeElement, tag = ae ? ae.tagName : '';
   if (/INPUT|TEXTAREA|SELECT/.test(tag) || (ae && ae.isContentEditable) || $('modal').style.display === 'grid') return;
   if (mod && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); return redo(); }
+  if (mod && k === 'd') { e.preventDefault(); return duplicateIds(selIds(), false); }
+  if (mod && k === 'c') { const ids = selIds(); if (!ids.length) return; e.preventDefault(); clipboard = { month: cur, ids }; return toast(`Copied ${ids.length} — Ctrl+V pastes at the playhead`, 'info'); }
+  if (mod && k === 'v') { if (clipboard && clipboard.month === cur) { e.preventDefault(); return duplicateIds(clipboard.ids, true); } return; }
+  if (mod && k === 'a') { e.preventDefault(); msel = new Set(kept().map(x => x.id)); if (msel.size > 1) { sel = { type:'item', id: [...msel][0] }; drawTimeline(); drawInspector(); drawStoryboard(); } else msel = new Set(); return; }
   if (!mod && (e.key === '?' || e.key === 'F1')) { e.preventDefault(); return showKeys(); }
   if (!mod && e.key === 'ArrowLeft') { e.preventDefault(); return seekTo(curTime() - (e.shiftKey ? 5 : 1)); }
   if (!mod && e.key === 'ArrowRight') { e.preventDefault(); return seekTo(curTime() + (e.shiftKey ? 5 : 1)); }
@@ -776,6 +795,50 @@ async function init() {
     log.push('minLength:' + kept()[0].duration_override + '|' + (notifs.some(n => /at least 0.2/.test(n.msg))));
     document.title = 'USABLE ' + log.join(' | ');
   }
+  if (location.hash === '#edit2') {   // multi-select, duplicate, copy/paste, speed
+    const log = []; window.onerror = (m) => log.push('JSERR ' + m);
+    const wait = (ms) => new Promise(r => setTimeout(r, ms));
+    const key = (k, o = {}) => document.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, ...o }));
+    const blk = (id) => document.querySelector(`#tl [data-ci="${CSS.escape(id)}"]`);
+    const click = (id, o = {}) => { const el = blk(id), r = el.getBoundingClientRect(), a = { bubbles: true, pointerId: 1, clientX: r.left + r.width / 2, clientY: r.top + 5, ...o };
+      el.dispatchEvent(new PointerEvent('pointerdown', a)); el.dispatchEvent(new PointerEvent('pointerup', a)); };
+    await wait(1500);
+    const n0 = kept().length, ids = kept().map(x => x.id);
+    click(ids[0]); click(ids[2], { ctrlKey: true });
+    log.push('ctrl:' + msel.size, 'hl:' + document.querySelectorAll('#tl .blk.sel[data-ci]').length, 'panel:' + /2 items selected/.test($('insp').textContent));
+    click(ids[4], { shiftKey: true }); log.push('shift:' + msel.size);
+    key('Escape'); log.push('esc:' + msel.size);
+    key('a', { ctrlKey: true }); log.push('all:' + (msel.size === n0));
+    key('Escape');
+    // group length
+    click(ids[0]); click(ids[1], { ctrlKey: true });
+    const len = document.querySelector('[data-g="len"]'); len.value = '4'; len.dispatchEvent(new Event('change')); await wait(1300);
+    log.push('len:' + [0, 1].map(n => tl.items.find(x => x.id === ids[n]).duration_override).join(','));
+    // duplicate two clips (Ctrl+D)
+    key('d', { ctrlKey: true }); await wait(2500);
+    const after = kept(); log.push('dup:' + n0 + '->' + after.length, 'newSel:' + msel.size, 'noLeak:' + !('_new_ids' in tl), 'hash:' + after.filter(x => x.id.includes('#')).length);
+    log.push('order:' + (after[2].id.startsWith(ids[0].split('#')[0]) && after[2].id.includes('#')));
+    // copy one clip, move the playhead, paste there
+    const cid = kept()[5].id; click(cid); key('c', { ctrlKey: true });
+    seekTo(kept()[8].start + 0.1); const nBefore = kept().length; key('v', { ctrlKey: true }); await wait(2500);
+    const ci = kept().findIndex(x => x.id === sel.id); log.push('paste:' + nBefore + '->' + kept().length, 'at:' + ci);
+    // remove the two selected copies at once, then undo
+    const sizeBefore = kept().length; click(kept()[2].id); click(kept()[3].id, { ctrlKey: true }); key('Delete'); await wait(1300);
+    log.push('del:' + sizeBefore + '->' + kept().length);
+    key('z', { ctrlKey: true }); await wait(1800); log.push('undo:' + kept().length);
+    // speed on a video clip (card input)
+    const v = kept().find(x => x.kind === 'video');
+    if (v) {
+      const d0 = v.duration, inp = document.querySelector(`.card[data-id="${CSS.escape(v.id)}"] [data-f="spd"]`);
+      inp.value = '2'; inp.dispatchEvent(new Event('change')); await wait(1300);
+      const v2 = tl.items.find(x => x.id === v.id);
+      log.push('speed:' + v2.speed, 'label:' + /2×/.test(blk(v.id).textContent), 'dur:' + d0.toFixed(1) + '->' + v2.duration.toFixed(1));
+      inp.value = '99'; inp.dispatchEvent(new Event('change')); await wait(1300); log.push('clamped:' + tl.items.find(x => x.id === v.id).speed);
+    } else log.push('speed:novideo');
+    const rb = $('btnReturnDropped'); log.push('returnBtn:' + (rb ? rb.style.display : 'missing'));
+    key('?'); log.push('keys:' + /Ctrl\+D/.test($('trimbox').textContent)); key('Escape');
+    document.title = 'EDIT2 ' + log.join(' | ');
+  }
   if (location.hash === '#media') {
     const log = []; window.onerror = (m) => log.push('JSERR ' + m);
     const wait = (ms) => new Promise(r => setTimeout(r, ms));
@@ -795,6 +858,10 @@ async function init() {
     await wait(2500);
     const after = kept(); log.push('count:' + before + '->' + after.length, 'landedAt:' + after.findIndex(a => !ids0.includes(a.id)), 'dropOn:' + (kept().length ? 'ok' : ''));
     log.push('borrowed:' + (tl.borrowed || []).length);
+    const lent = tl.borrowed[0], li = tl.items.find(x => x.id === lent.id); li.keep = false; saveSoon(); await wait(1500);   // an old-style leftover: dropped but still borrowed
+    const rb = $('btnReturnDropped'); log.push('leftoverBtn:' + rb.style.display + '/' + rb.textContent);
+    rb.click(); await wait(4000);
+    log.push('afterReturn:' + (tl.borrowed || []).length + '/' + tl.items.some(x => x.id === lent.id) + '/' + $('btnReturnDropped').style.display);
     document.title = 'MEDIA ' + log.join(' | ');
   }
   if (location.hash === '#mt') {
@@ -1072,7 +1139,7 @@ function autoFade(idx, which) {
 }
 function card(it, idx) {
   const d = document.createElement('div');
-  d.className = 'card' + (it.keep ? '' : ' off') + (sel && sel.type === 'item' && sel.id === it.id ? ' sel' : '');
+  d.className = 'card' + (it.keep ? '' : ' off') + (isSel(it.id) ? ' sel' : '');
   d.dataset.id = it.id;
   if (it.from_month) { d.style.borderTop = `5px solid ${monthColor(it.from_month)}`; d.title = 'from ' + it.from_month; }
   if (it.keep && it.theme !== undefined) d.style.borderLeft = `5px solid hsl(${((it.theme_n || 0) * 67) % 360} 65% 55%)`;
@@ -1096,9 +1163,10 @@ function card(it, idx) {
       <div class="row"><label class="lbl"><input type="checkbox" data-f="keep" ${it.keep ? 'checked' : ''}> keep ${i('keep_item')}</label></div>`}
     <div class="row"><span class="lbl">length ${i('len_item')}</span>${lenInp}</div>
     ${it.kind === 'video' ? `<div class="sub">
-      <div class="row"><span class="lbl">plays ${fmt(it.src_in)}–${fmt((it.src_in || 0) + (dur || 0))}s of ${fmt(it.source_duration)}s ${i('trim')}</span>
+      <div class="row"><span class="lbl">plays ${fmt(it.src_in)}–${fmt((it.src_in || 0) + (dur || 0) * (it.speed || 1))}s of ${fmt(it.source_duration)}s ${i('trim')}</span>
         <button data-f="trim">Trim…</button></div>
       ${it.src_in_auto ? '<div class="name">auto: best moment chosen for you</div>' : '<div class="name">set by you</div>'}
+      <div class="row"><span class="lbl">speed ${i('speed_item')}</span><span><input type="number" step="0.25" min="0.25" max="4" style="width:66px" data-f="spd" value="${it.speed ?? 1}">×</span></div>
       ${it.has_audio ? `<div class="row"><span class="lbl">sound ${i('sound_item')}</span><span>
         <select data-f="snd"><option value="">default (${tl.sound.keep_video_sound ? 'keep' : 'mute'})</option>
         <option value="1" ${it.keep_audio === true ? 'selected' : ''}>keep</option><option value="0" ${it.keep_audio === false ? 'selected' : ''}>mute</option></select>
@@ -1117,18 +1185,19 @@ function card(it, idx) {
     ${borrowedFrom(it) ? `<div class="row"><span class="name">from <b>${esc(borrowedFrom(it).from)}</b></span><button data-f="back" title="Move the file back to ${esc(borrowedFrom(it).from)}">↩ send back</button></div>` : ''}
     ${it.theme ? `<div class="name">theme: <b>${esc(it.theme)}</b></div>` : ''}
     ${it.keep ? `<div class="row"><span><button data-f="up">▲</button> <button data-f="down">▼</button></span>
-      <span><button data-f="addcard" title="Insert a colour card after this">+ card</button>${it.kind === 'card' ? ' <button data-f="del" title="Remove this card">✕</button>' : ''}</span></div>` : ''}
+      <span><button data-f="dup" title="Make a copy right after this (Ctrl+D)">⧉ copy</button> <button data-f="addcard" title="Insert a colour card after this">+ card</button>${it.kind === 'card' ? ' <button data-f="del" title="Remove this card">✕</button>' : ''}</span></div>` : ''}
   </div>`;
   d.querySelectorAll('[data-f]').forEach(el => {
     const f = el.dataset.f, iid = it.id;
     const live = () => tl.items.find(x => x.id === iid);   // the card may outlive a reload of tl, so look the item up when the event happens
     const num = () => el.value === '' ? null : parseFloat(el.value);
-    if (f === 'sel') { el.onclick = () => selectItem(it.id, true); return; }
+    if (f === 'sel') { el.onclick = (ev) => (ev.ctrlKey || ev.metaKey || ev.shiftKey) ? pickItem(it.id, ev) : selectItem(it.id, true); return; }
     el.onclick = async () => {
       if (el.tagName !== 'BUTTON') return;
       const it = live(); if (!it) return; const idx = tl.items.indexOf(it);
       if (f === 'trim') return openTrim(it);
       if (f === 'back') { await act('/api/borrow', { action:'return', ids:[it.id] }); mediaData = null; return drawAll(); }
+      if (f === 'dup') return duplicateIds([it.id], false);
       if (f === 'addcard') { await act('/api/card', { after_id: it.id }); return drawAll(); }
       if (f === 'del') { if (borrowedFrom(it)) return returnBorrowed([it.id]); tl.items = tl.items.filter(x => x.id !== it.id); return saveSoon(); }
       const k = keptIdx(), pos = k.indexOf(idx), j = k[pos + (f === 'up' ? -1 : 1)];
@@ -1142,6 +1211,7 @@ function card(it, idx) {
       else if (f === 'ov') { let v = num(); if (v != null && !(v >= 0.2)) { v = 0.2; el.value = '0.2'; toast('A length must be at least 0.2 seconds.', 'info'); } it.duration_override = v; }
       else if (f === 'snd') it.keep_audio = el.value === '' ? null : el.value === '1';
       else if (f === 'vol') it.audio_volume = num() ?? 1;
+      else if (f === 'spd') { it.speed = clamp(num() ?? 1, .25, 4); el.value = it.speed; }
       else if (f === 'fin') it.fade_in = num();
       else if (f === 'fout') it.fade_out = num();
       else if (f === 'ttype') it.transition_type = el.value || null;
@@ -1270,12 +1340,14 @@ function drawStoryboard() {
   themeLegend();
   if (drawStoryboard.month !== cur) { drawStoryboard.month = cur; mediaData = null; mediaPick.clear(); mediaTab = cur; }
   if (!mediaData) drawBorrow();
-  const sig = JSON.stringify([tl.items, tl.borrowed, tl.similar_groups, sel && sel.id, cur]);
+  const sig = JSON.stringify([tl.items, tl.borrowed, tl.similar_groups, sel && sel.id, [...msel], cur]);
   if (sig === drawStoryboard.sig && $('kept').children.length) return;   // nothing the cards show has changed: keep the DOM (fast, keeps focus)
   drawStoryboard.sig = sig;
   $('kept').replaceChildren(...tl.items.map((it, n) => it.keep ? card(it, n) : null).filter(Boolean));
   const dropped = tl.items.map((it, n) => it.keep ? null : card(it, n)).filter(Boolean);
   $('dh').textContent = `Dropped (${dropped.length}) — tick “keep” to restore`; $('btnRestoreAll').style.display = dropped.length ? '' : 'none';
+  const lent = tl.items.filter(x => !x.keep && borrowedFrom(x)), rb = $('btnReturnDropped');
+  rb.style.display = lent.length ? '' : 'none'; rb.textContent = `Send ${lent.length} borrowed back`; rb.onclick = () => returnBorrowed(lent.map(x => x.id));
   $('dropped').replaceChildren(...dropped);
 }
 
@@ -1351,10 +1423,12 @@ function styleMedia(el, it, extra) {
 }
 function syncVideo(el, it, u) {
   const dur = it.source_duration || 1e9;
-  const want = clamp((it.src_in || 0) + u, 0, Math.max(0, dur - 0.05));
+  const sp = clamp(it.speed || 1, .25, 4);
+  const want = clamp((it.src_in || 0) + u * sp, 0, Math.max(0, dur - 0.05));
   const sound = wantsSound(it);
   el.muted = !sound || !playing;
   el.volume = clamp(tl.sound.video_volume * (it.audio_volume ?? 1), 0, 1);
+  el.playbackRate = sp;
   if (playing) {
     if (el.paused) { el.currentTime = want; el.play().catch(() => {}); }
     else if (Math.abs(el.currentTime - want) > .4) el.currentTime = want;
@@ -1591,7 +1665,8 @@ function drawTimeline() {
     const mc = it.from_month ? `border-top:4px solid ${monthColor(it.from_month)};` : '';
     const fg = it.kind === 'card' ? `color:${esc(it.text_color)}` : '';
     const label = it.kind === 'card' ? (it.text || 'card') : it.id.split('/').pop();
-    return `<div class="blk ${sel && sel.type === 'item' && sel.id === it.id ? 'sel' : ''}" data-ci="${esc(it.id)}" style="left:${it.start * pps()}px;width:${Math.max(it.duration * pps() - 2, 3)}px;background:${bg};${fg}${mc}" title="${esc(it.from_month ? it.from_month + ' · ' : '')}${esc(label)} · ${fmt(it.duration)}s — drag to move, drag the edges to change the length">${it.kind === 'video' ? '<span class="h l" data-h="l"></span>' : ''}${esc(label)}<span class="h r" data-h="r"></span></div>`;
+    const sp = it.kind === 'video' && it.speed && it.speed !== 1 ? ' · ' + (+it.speed).toFixed(2).replace(/\.?0+$/, '') + '×' : '';
+    return `<div class="blk ${isSel(it.id) ? 'sel' : ''}" data-ci="${esc(it.id)}" style="left:${it.start * pps()}px;width:${Math.max(it.duration * pps() - 2, 3)}px;background:${bg};${fg}${mc}" title="${esc(it.from_month ? it.from_month + ' · ' : '')}${esc(label)} · ${fmt(it.duration)}s — drag to move, drag the edges to change the length">${it.kind === 'video' ? '<span class="h l" data-h="l"></span>' : ''}${esc(label)}${sp}<span class="h r" data-h="r"></span></div>`;
   }).join('');
   const K = kept(), trs = planTrans(K);
   const mdivs = K.map((it, n) => it.from_month && (n === 0 || K[n - 1].from_month !== it.from_month)
@@ -1686,7 +1761,8 @@ function tlDrag(e, el, kind) {
 function clipDrag(e, el) {
   e.stopPropagation();
   const id = el.dataset.ci, it = tl.items.find(x => x.id === id); if (!it) return;
-  const mode = e.target.dataset.h || 'm', x0 = e.clientX, p = pps();
+  const mode = e.target.dataset.h || 'm', x0 = e.clientX, p = pps(), mods = { ctrlKey: e.ctrlKey || e.metaKey, shiftKey: e.shiftKey };
+  const sp = (it.kind === 'video' && it.speed) || 1;   // a sped-up clip uses source time faster than the timeline shows
   const K = kept(), n0 = K.findIndex(x => x.id === id);
   const snap = { dur: it.duration, in: it.src_in || 0 };
   const lane = $('laneC');
@@ -1708,17 +1784,17 @@ function clipDrag(e, el) {
     }
     const dt = dx / p;
     if (mode === 'r') {
-      const room = it.kind === 'video' ? Math.max(.3, (it.source_duration || 1e9) - (it.src_in || 0)) : 900;
+      const room = it.kind === 'video' ? Math.max(.3, ((it.source_duration || 1e9) - (it.src_in || 0)) / sp) : 900;
       dur = clamp(snap.dur + dt, .3, room);
     } else {                                   // left edge of a clip: trim its start; the end stays on the source
-      const dd = clamp(dt, -snap.in, snap.dur - .3); dur = snap.dur - dd; newIn = snap.in + dd;
+      const dd = clamp(dt, -snap.in / sp, snap.dur - .3); dur = snap.dur - dd; newIn = snap.in + dd * sp;
     }
     el.style.width = Math.max(dur * p - 2, 3) + 'px';
     after.forEach(b => { b.style.transform = `translateX(${(dur - snap.dur) * p}px)`; });
   };
   el.onpointerup = () => {
     el.onpointermove = el.onpointerup = null; dragging = false; marker.remove();
-    if (!moved) { selectItem(id, false, true); return; }
+    if (!moved) { if (mods.ctrlKey || mods.shiftKey) pickItem(id, mods); else selectItem(id, false, true); return; }
     if (mode === 'm') {
       if (target === n0) { drawTimeline(); return; }
       const slots = tl.items.map((x, n) => x.keep && x.duration ? n : -1).filter(n => n >= 0), order = slots.map(n => tl.items[n]);
@@ -1743,12 +1819,60 @@ function selectJoin(id) {
 }
 function host_select(el) { document.querySelectorAll('#tl .blk').forEach(b => b.classList.toggle('sel', b === el)); }
 function selectItem(id, fromCard, seekTo) {
-  sel = { type:'item', id };
+  sel = { type:'item', id }; msel = new Set();
   const it = tl.items.find(x => x.id === id);
   if (it && it.start != null && (seekTo || fromCard)) { if (tab === 'live') setTime(it.start); else if ($('vid')) $('vid').currentTime = it.start; }
-  document.querySelectorAll('.card').forEach(c => c.classList.toggle('sel', c.dataset.id === id));
+  document.querySelectorAll('.card').forEach(c => c.classList.toggle('sel', isSel(c.dataset.id)));
   drawTimeline(); drawInspector();
   if (!fromCard) { const c = document.querySelector(`.card[data-id="${CSS.escape(id)}"]`); if (c) c.scrollIntoView({ block:'nearest', behavior:'smooth' }); }
+}
+
+// Ctrl+click adds / removes one clip, Shift+click selects the range from the last clicked one
+function pickItem(id, ev) {
+  const K = kept().map(x => x.id);
+  if (ev.shiftKey && sel && sel.type === 'item' && K.includes(sel.id) && K.includes(id)) {
+    const a = K.indexOf(sel.id), b = K.indexOf(id); msel = new Set(K.slice(Math.min(a, b), Math.max(a, b) + 1));
+  } else {
+    if (!msel.size && sel && sel.type === 'item') msel.add(sel.id);
+    if (msel.has(id)) msel.delete(id); else msel.add(id);
+    sel = { type:'item', id };
+  }
+  if (msel.size <= 1) { const only = [...msel][0]; msel = new Set(); sel = only ? { type:'item', id: only } : null; }
+  else if (!msel.has(sel.id)) sel = { type:'item', id: [...msel].pop() };
+  drawTimeline(); drawInspector(); drawStoryboard();
+}
+// Copies of clips: Ctrl+D right after them, Ctrl+C then Ctrl+V at the playhead. The file itself is never copied.
+async function duplicateIds(ids, atPlayhead) {
+  if (!ids.length) return;
+  const t = curTime(), where = (kept().find(x => x.start + x.duration / 2 > t) || {}).id;   // decided before the copies shift later clips
+  try { await save(); await act('/api/duplicate', { ids, timeline: tl }); } catch (e) { return; }
+  const nu = tl._new_ids || []; delete tl._new_ids;
+  if (atPlayhead && nu.length) {
+    const copies = tl.items.filter(x => nu.includes(x.id)), rest = tl.items.filter(x => !nu.includes(x.id));
+    const at = where ? rest.findIndex(x => x.id === where) : rest.length;
+    tl.items = [...rest.slice(0, at), ...copies, ...rest.slice(at)]; saveSoon();
+  }
+  sel = nu.length ? { type:'item', id: nu[nu.length - 1] } : null; msel = nu.length > 1 ? new Set(nu) : new Set();
+  drawAll();
+}
+function drawGroupInspector(box) {
+  const items = [...msel].map(id => tl.items.find(x => x.id === id)).filter(Boolean), vids = items.filter(x => x.kind === 'video');
+  if (items.length < 2) { msel = new Set(); return drawInspector(); }
+  const secs = items.reduce((a, x) => a + (x.duration || 0), 0);
+  const opt = (a) => a.map(([v, t]) => `<option value="${v}">${t}</option>`).join('');
+  box.innerHTML = `<h3>${items.length} items selected</h3>
+    <div class="mut">${fmt(secs)}s in all${vids.length ? `, ${vids.length} of them video` : ''}. Ctrl+click adds or removes one, Shift+click selects a range, Esc clears.</div>
+    <div class="row" style="margin:8px 0"><button data-g="dup" title="Ctrl+D">Duplicate</button><button data-g="copy" title="Ctrl+C, then Ctrl+V pastes at the playhead">Copy</button><button data-g="del" title="Delete">Remove</button></div>
+    ${field('Length (s) each', '<input type="number" data-g="len" step="0.5" min="0.2" style="width:80px" placeholder="unchanged">')}
+    ${vids.length ? field('Speed (videos)', `<select data-g="spd">${opt([['', 'unchanged'], [0.25, '0.25× slow'], [0.5, '0.5× slow'], [0.75, '0.75×'], [1, '1× normal'], [1.5, '1.5×'], [2, '2× fast'], [3, '3×'], [4, '4× fast']])}</select>`) : ''}
+    ${vids.length ? field('Clip sound (videos)', `<select data-g="snd">${opt([['', 'unchanged'], ['d', 'follow the month setting'], ['1', 'keep'], ['0', 'mute']])}</select>`) : ''}`;
+  const ids = items.map(x => x.id), each = (list, fn) => { list.forEach(fn); saveSoon(); };
+  box.querySelector('[data-g="dup"]').onclick = () => duplicateIds(ids, false);
+  box.querySelector('[data-g="copy"]').onclick = () => { clipboard = { month: cur, ids }; toast(`Copied ${ids.length} — Ctrl+V pastes at the playhead`, 'info'); };
+  box.querySelector('[data-g="del"]').onclick = () => deleteSelected();
+  box.querySelector('[data-g="len"]').onchange = (e) => { const v = parseFloat(e.target.value); if (v >= 0.2) each(items, x => { x.duration_override = Math.min(v, 3600); }); else if (e.target.value !== '') toast('A length must be at least 0.2 seconds.', 'info'); };
+  const sp = box.querySelector('[data-g="spd"]'); if (sp) sp.onchange = () => { if (sp.value !== '') each(vids, x => { x.speed = +sp.value; }); };
+  const sn = box.querySelector('[data-g="snd"]'); if (sn) sn.onchange = () => { if (sn.value !== '') each(vids, x => { x.keep_audio = sn.value === 'd' ? null : sn.value === '1'; }); };
 }
 
 // ------------------------------------------------------------------ captions
@@ -1804,6 +1928,8 @@ function fontPicker(host, current, onPick) {
 function field(label, html) { return `<div class="f"><span class="mut">${label}</span><span>${html}</span></div>`; }
 function drawInspector() {
   const box = $('insp');
+  if (!sel || sel.type !== 'item') msel = new Set();
+  if (msel.size > 1) return drawGroupInspector(box);
   if (!sel) { box.innerHTML = '<div class="mut">Select a caption, clip or song block in the timeline (or a caption in the preview) to edit it here.<br><br>Add a caption with “+ Caption at current time”; add a second song with “+ Add song layer”.</div>'; return; }
   if (sel.type === 'join') {
     const K = kept(), n = K.findIndex(x => x.id === sel.id);
@@ -1904,9 +2030,13 @@ function drawInspector() {
     box.innerHTML = `<h3>${it.kind === 'card' ? 'Colour card' : esc(it.id.split('/').pop())}</h3>
       <div class="mut">starts at ${fmt(it.start)}s · lasts ${fmt(it.duration)}s</div>
       ${it.kind === 'video' ? '<button data-trim>Trim…</button>' : ''}
+      <button data-dupit title="Ctrl+D">Duplicate</button>
       <button data-capitem>Add a caption over this item</button>
+      ${it.kind === 'video' ? field('Speed', `<input type="number" data-spd step="0.25" min="0.25" max="4" style="width:70px" value="${it.speed ?? 1}">×`) : ''}
       <div class="mut">Length, fades, transition and sound for this item are on its card in the storyboard. Backspace / Delete ${it.kind === 'card' ? 'removes the card' : 'drops it from the video (restore it from Dropped)'}; Ctrl+Z undoes.</div>`;
     const t = box.querySelector('[data-trim]'); if (t) t.onclick = () => openTrim(it);
+    box.querySelector('[data-dupit]').onclick = () => duplicateIds([it.id], false);
+    const spd = box.querySelector('[data-spd]'); if (spd) spd.onchange = () => { it.speed = clamp(parseFloat(spd.value) || 1, .25, 4); spd.value = it.speed; saveSoon(); };
     box.querySelector('[data-capitem]').onclick = () => { const c = { id: uid(), text: 'New caption', start: it.start, end: it.start + it.duration, ...tl.caption_style }; tl.captions.push(c); sel = { type:'cap', id:c.id }; drawInspector(); saveSoon(); };
   }
 }
@@ -1927,7 +2057,7 @@ async function addLayer(file) {
 let trimItem = null;
 function openTrim(it) {
   trimItem = it;
-  const src = it.source_duration || 0, a0 = it.src_in || 0, b0 = Math.min(src, a0 + (it.duration || 3));
+  const src = it.source_duration || 0, a0 = it.src_in || 0, sp = it.speed || 1, b0 = Math.min(src, a0 + (it.duration || 3) * sp);
   $('trimbox').innerHTML = `<div class="row"><b>Trim ${esc(it.id.split('/').pop())}</b><button id="trimX">✕</button></div>
     <video id="tv" controls src="/vproxy/${encodeURIComponent(cur)}/${enc(isrc(it))}"></video>
     <div id="range"><div class="sel" id="rsel"></div><div class="ph" id="rph"></div>
@@ -1946,7 +2076,7 @@ function openTrim(it) {
     if (b - a < 0.3) { if (from === 'B' || from === 'nb') a = Math.max(0, b - 0.3); else b = Math.min(src, a + 0.3); }
     A.value = nA.value = a.toFixed(1); B.value = nB.value = b.toFixed(1);
     $('rsel').style.left = (a / src * 100) + '%'; $('rsel').style.width = ((b - a) / src * 100) + '%';
-    $('tlen').textContent = 'plays ' + (b - a).toFixed(1) + 's';
+    $('tlen').textContent = 'plays ' + ((b - a) / sp).toFixed(1) + 's' + (sp !== 1 ? ` (${sp}× speed)` : '');
   };
   A.oninput = () => { upd('A'); tv.currentTime = parseFloat(A.value); };
   B.oninput = () => { upd('B'); tv.currentTime = parseFloat(B.value); };
@@ -1957,7 +2087,7 @@ function openTrim(it) {
   tv.ontimeupdate = () => { $('rph').style.left = (tv.currentTime / src * 100) + '%'; if (!tv.paused && tv.currentTime >= parseFloat(B.value)) tv.pause(); };
   $('trimX').onclick = closeTrim;
   $('auto').onclick = () => { it.src_in_auto = true; it.duration_override = null; closeTrim(); saveSoon(); };
-  $('trimOk').onclick = () => { it.src_in = parseFloat(A.value); it.src_in_auto = false; it.duration_override = +(parseFloat(B.value) - parseFloat(A.value)).toFixed(2); closeTrim(); saveSoon(); };
+  $('trimOk').onclick = () => { it.src_in = parseFloat(A.value); it.src_in_auto = false; it.duration_override = +((parseFloat(B.value) - parseFloat(A.value)) / sp).toFixed(2); closeTrim(); saveSoon(); };
   upd('A'); $('modal').style.display = 'grid';
 }
 function closeTrim() { const v = $('tv'); if (v) v.pause(); $('modal').style.display = 'none'; $('trimbox').innerHTML = ''; trimItem = null; }

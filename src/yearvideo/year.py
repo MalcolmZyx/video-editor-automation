@@ -6,9 +6,9 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from .combine import combined_sources, has_media_or_combined
+from .combine import combined_sources, has_media_or_combined, resolve_src
 from .ingest import find_tool
-from .pipeline import build_timeline, load_config, load_timeline, save_timeline
+from .pipeline import build_timeline, item_src, load_config, load_timeline, save_timeline, song_path
 from .render import render_month
 
 
@@ -36,10 +36,33 @@ def join_months(parts: list[Path], out: Path) -> Path:
     return out
 
 
+def needs_render(d: Path, tl: dict, mp4: Path) -> bool:
+    """True when month.mp4 is missing or older than anything it was made from: the plan, a photo/clip, or a song.
+
+    Checking the files matters for combined months, whose pictures live in other month folders.
+    """
+    if not mp4.exists():
+        return True
+    built = mp4.stat().st_mtime
+    mine = [d / "timeline.json"]
+    for it in tl.get("items", []):
+        if it.get("keep") and it.get("kind") != "card":
+            mine.append(resolve_src(d, item_src(it)))
+    for c in tl.get("audio_clips", []):  # only songs that actually play (an unused song may come and go)
+        mine.append(song_path(d, c["file"]))
+    for f in mine:
+        try:
+            if f.stat().st_mtime > built:
+                return True
+        except OSError:
+            return True  # a file went missing: render again so the problem shows up as an error, not a stale video
+    return False
+
+
 def build_year(year_dir: Path, out: Path | None = None, config: Path | None = None, progress=None) -> Path:
     """Reviewed months (timeline.json present) are never re-planned, so your edits are safe.
 
-    A month is re-rendered only when its timeline.json is newer than its month.mp4.
+    A month is re-rendered only when its plan, one of its files or one of its songs is newer than its month.mp4.
     """
     cfg = load_config(config)
     parts = []
@@ -51,9 +74,10 @@ def build_year(year_dir: Path, out: Path | None = None, config: Path | None = No
         tl_path, mp4 = d / "timeline.json", d / "month.mp4"
         if not tl_path.exists():
             save_timeline(build_timeline(d, cfg), tl_path)
-        if not mp4.exists() or mp4.stat().st_mtime < tl_path.stat().st_mtime:
+        tl = load_timeline(tl_path)
+        if needs_render(d, tl, mp4):
             try:
-                render_month(load_timeline(tl_path), d, mp4)
+                render_month(tl, d, mp4)
             except Exception as e:  # name the month that failed; the other months' videos are kept for next time
                 raise RuntimeError(f"{d.name}: {e}") from e
         parts.append(mp4)

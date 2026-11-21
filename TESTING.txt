@@ -97,6 +97,14 @@ STEP 4 - What to try in the editor, in this order
  7. Music panel: add the song, try beat sync, fades.
  8. Click "Render preview" (fast, small), then "Render final".
  Keyboard: Space = play/pause, Backspace/Delete = remove selected, Ctrl+Z = undo.
+ 9. Several clips at once: Ctrl+click two or three clips on the timeline (or their pictures in the
+    storyboard), Shift+click for a range. The right-hand panel says "N items selected": try Duplicate,
+    set a Length for all, and Remove. Ctrl+Z brings them back.
+10. Copy and paste: click a clip, Ctrl+C, move the playhead, Ctrl+V. The copy appears there. Ctrl+D copies
+    right after the clip.
+11. Speed: on a video's card (or the right-hand panel) set Speed to 2. The clip block on the timeline shows
+    "2x"; play it in the live preview and render a preview - it plays twice as fast, sound too.
+12. Old leftovers: if Dropped shows "Send N borrowed back", press it - those files return to their months.
 
 
 STEP 5 - Render from the command line (optional)
