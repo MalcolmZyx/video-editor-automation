@@ -100,7 +100,20 @@ class Review:
                 tl = load_timeline(self.path)
                 tl["restored_from_backup"] = True
             tl.setdefault("rev", 0)  # the browser sends this back so a stale window can be spotted
+            if self._files_moved(tl):  # e.g. sorted into photos/ and videos/ after planning: follow them
+                tl = refresh_timeline(tl, self.dir)
+                self._write(tl)
             return tl
+
+    def _files_moved(self, tl: dict) -> bool:
+        """True when some planned file is gone but a file with its name now exists elsewhere in the folder."""
+        if tl.get("combined_from"):
+            return False
+        gone = {item_src(i).rsplit("/", 1)[-1].lower() for i in tl["items"]
+                if i["kind"] != "card" and not (self.dir / item_src(i)).exists()}  # fmt: skip
+        if not gone:
+            return False
+        return any(f.name.lower() in gone for f in self.dir.rglob("*") if f.is_file())
 
     def save(self, tl: dict) -> dict:
         with self.lock:

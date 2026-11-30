@@ -174,3 +174,44 @@ def test_a_missing_source_file_is_reported_instead_of_using_a_stale_video(tmp_pa
     assert not needs_render(tmp_path, tl, mp4)
     (tmp_path / tl["items"][0]["id"]).unlink()
     assert needs_render(tmp_path, tl, mp4)
+
+
+def test_files_sorted_into_subfolders_after_planning_keep_every_edit(tmp_path, cfg):
+    """Planned with the files loose in the month folder, then sorted into photos/ and videos/."""
+    import shutil
+
+    generate_month(tmp_path, n_photos=5, n_dupes=0, n_videos=1)
+    for f in [*tmp_path.glob("photos/*"), *tmp_path.glob("videos/*")]:
+        shutil.move(str(f), str(tmp_path / f.name))
+    tl = build_timeline(tmp_path, cfg)
+    photos = [i for i in tl["items"] if i["kind"] == "photo"]
+    assert all("/" not in i["id"] for i in photos)
+    photos[0]["keep"] = False
+    photos[1]["duration_override"] = 4.0
+    order = [i["id"] for i in tl["items"]][::-1]
+    tl["items"] = sorted(tl["items"], key=lambda i: order.index(i["id"]))  # a hand-made order
+    tl = replan(tl)
+    tl = split_item(tl, next(i for i in tl["items"] if i["keep"])["start"] + 1.0)
+    save_timeline(tl, tmp_path / "timeline.json")
+    before = [(i["id"].split("#")[0], i["keep"], i["duration_override"]) for i in tl["items"]]
+    for f in tmp_path.glob("*.*"):  # now sort them, like the user did
+        if f.suffix.lower() in (".jpg", ".mp4"):
+            sub = "videos" if f.suffix.lower() == ".mp4" else "photos"
+            shutil.move(str(f), str(tmp_path / sub / f.name))
+    server = start(tmp_path)  # just opening the month in the editor repairs it
+    try:
+        healed = Client(server).json("/api/timeline")
+    finally:
+        server.shutdown()
+    after = [(i["id"].split("#")[0].split("/")[-1], i["keep"], i["duration_override"]) for i in healed["items"]]
+    assert after == before
+    assert all((tmp_path / (i.get("src") or i["id"])).exists() for i in healed["items"] if i["kind"] != "card")
+    assert any("#" in i["id"] and i["id"].startswith(("photos/", "videos/")) for i in healed["items"])
+
+
+def test_a_really_deleted_file_is_not_matched_to_a_different_file(tmp_path, cfg):
+    from yearvideo.pipeline import relink_moved
+
+    tl = {"items": [{"id": "a.jpg", "kind": "photo"}, {"id": "b.jpg", "kind": "photo"}]}
+    remap = relink_moved(tl, {"photos/a.jpg", "x/b.jpg", "y/b.jpg", "photos/c.jpg"})
+    assert remap == {"a.jpg": "photos/a.jpg"}  # b.jpg is ambiguous: left alone, never guessed

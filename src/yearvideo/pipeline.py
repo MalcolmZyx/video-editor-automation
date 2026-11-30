@@ -568,6 +568,41 @@ def load_timeline(path: Path) -> dict:
     return tl
 
 
+def relink_moved(tl: dict, on_disk: set[str]) -> dict[str, str]:
+    """Files moved inside the month folder (e.g. into photos/ or videos/) keep their place and every edit.
+
+    A missing file is matched to a file with the same name somewhere else in the folder, but only when
+    exactly one unclaimed file has that name. Returns {old path: new path}.
+    """
+    by_name: dict[str, list[str]] = {}
+    for rel in on_disk:
+        by_name.setdefault(rel.rsplit("/", 1)[-1].lower(), []).append(rel)
+    claimed = {item_src(i) for i in tl["items"] if i["kind"] != "card"} & on_disk
+    remap: dict[str, str] = {}
+    for i in tl["items"]:
+        if i["kind"] == "card":
+            continue
+        old = item_src(i)
+        if old in on_disk:
+            continue
+        if old not in remap:
+            cands = [r for r in by_name.get(old.rsplit("/", 1)[-1].lower(), []) if r not in claimed]
+            if len(cands) != 1:
+                continue
+            remap[old] = cands[0]
+            claimed.add(cands[0])
+        new = remap[old]
+        if i.get("src"):
+            i["src"] = new
+        if i["id"] == old:
+            i["id"] = new
+        elif i["id"].startswith(old + "#"):  # a split-off piece or a copy
+            i["id"] = new + i["id"][len(old):]
+    for b in tl.get("borrowed", []):
+        b["id"] = remap.get(b["id"], b["id"])
+    return remap
+
+
 def refresh_timeline(tl: dict, month_dir: Path) -> dict:
     """Pick up files added to / removed from the month folder, keeping all review decisions."""
     if tl.get("combined_from"):  # a combined month points at other folders; nothing to scan here
@@ -576,6 +611,7 @@ def refresh_timeline(tl: dict, month_dir: Path) -> dict:
     catalog = scan_month(month_dir, cache, skipped)
     tl["skipped"] = skipped
     on_disk = {m.id for m in catalog}
+    relink_moved(tl, on_disk)
     dd = dedupe_photos(month_dir, catalog, cache)
     known = {i["id"] for i in tl["items"]} | {item_src(i) for i in tl["items"] if i["kind"] != "card"}
     tl["items"] = [i for i in tl["items"] if i["kind"] == "card" or item_src(i) in on_disk]
