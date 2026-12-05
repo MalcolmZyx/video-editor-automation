@@ -104,6 +104,8 @@ STEP 4 - What to try in the editor, in this order
     right after the clip.
 11. Speed: on a video's card (or the right-hand panel) set Speed to 2. The clip block on the timeline shows
     "2x"; play it in the live preview and render a preview - it plays twice as fast, sound too.
+13. Long drags: in the storyboard click a picture, Shift+click another, then drag one of them and hold
+    it near the bottom or top of the page. The page scrolls; drop on a picture to place them all there.
 12. Old leftovers: if Dropped shows "Send N borrowed back", press it - those files return to their months.
 
 

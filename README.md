@@ -105,6 +105,10 @@ can duplicate, copy or remove them all and set one length, speed or clip-sound s
 **Ctrl+D** duplicates right after the clip(s); **Ctrl+C** then **Ctrl+V** pastes at the playhead. A copy plays the same
 file (nothing is duplicated on disk) and has its own length, trim, fades and captions.
 
+**Dragging in the storyboard:** drag a picture onto another to put it before or after it. Hold it near the top or bottom
+of the page and the storyboard scrolls, so you can carry it anywhere in the month. If it is one of several selected
+pictures, they all move together and keep their order.
+
 Videos have a **speed** (0.25× slow motion to 4× fast) on their storyboard card and in the right-hand panel. A sped-up
 clip shows the same footage in less time and its sound follows the speed. Photos and colour cards have no speed.
 
