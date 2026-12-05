@@ -284,34 +284,51 @@ def render_month(
             pads = []
             if lead > 0:
                 pads.append(f"start_mode=clone:start_duration={lead:.3f}")
-            if tail > 0:
-                pads.append(f"stop_mode=clone:stop_duration={tail + 0.1:.3f}")
-            extra = f",tpad={':'.join(pads)}" if pads else ""
+            # always able to repeat the last frame: some files hold slightly less picture than they claim
+            pads.append(f"stop_mode=clone:stop_duration={tail + 1.0:.3f}")
+            extra = f",tpad={':'.join(pads)}"
             pre = f"setpts=(PTS-STARTPTS)/{sp:.4f}," if sp != 1 else ""
             return ["-ss", f"{ss:.3f}", "-t", f"{take_src:.3f}", "-i", str(path)], pre, extra
 
+        # Every piece gets a whole number of frames, counted against the plan's running clock, so rounding
+        # never piles up: otherwise hundreds of pieces grow the picture by seconds and its end gets cut off.
+        clock, done = 0.0, 0
+
+        def frames(seconds: float) -> int:
+            nonlocal clock, done
+            clock += seconds
+            before, done = done, round(clock * fps)
+            return done - before
+
+        spare = 0.5  # read a little more than needed; -frames:v takes exactly the right number
         clips: list[Path] = []
         for n, it in enumerate(items):
             t_in, a_in = (trans[n - 1][1], trans[n - 1][2]) if n > 0 else (0.0, 0.5)
             t_out, a_out = (trans[n][1], trans[n][2]) if n < count - 1 else (0.0, 0.5)
             u0 = (1 - a_in) * t_in  # the first part of this item is already on screen in the incoming blend
             body = it["duration"] - u0 - a_out * t_out
-            inp, pre, extra = inputs_for(n, u0, body)
-            vf = pre + picture(n) + extra
-            f_in, f_out = month_fades(tl, it, n, count)
-            f_in = 0.0 if t_in else min(f_in, body)
-            f_out = 0.0 if t_out else min(f_out, body)
-            if f_in:
-                vf += f",fade=t=in:st=0:d={f_in:.3f}:color={color}"
-            if f_out:
-                vf += f",fade=t=out:st={body - f_out:.3f}:d={f_out:.3f}:color={color}"
-            clip = work / f"clip_{n:04d}.mp4"
-            _run([ff, "-y", "-v", "error", *inp, "-vf", vf, "-an", "-t", f"{body:.3f}", *enc, str(clip)])
-            clips.append(clip)
+            count_f = frames(body)
+            if count_f > 0:
+                length = count_f / fps
+                inp, pre, extra = inputs_for(n, u0, length + spare)
+                vf = pre + picture(n) + extra
+                f_in, f_out = month_fades(tl, it, n, count)
+                f_in = 0.0 if t_in else min(f_in, length)
+                f_out = 0.0 if t_out else min(f_out, length)
+                if f_in:
+                    vf += f",fade=t=in:st=0:d={f_in:.3f}:color={color}"
+                if f_out:
+                    vf += f",fade=t=out:st={length - f_out:.3f}:d={f_out:.3f}:color={color}"
+                clip = work / f"clip_{n:04d}.mp4"
+                _run([ff, "-y", "-v", "error", *inp, "-vf", vf, "-an", "-frames:v", str(count_f), *enc, str(clip)])
+                clips.append(clip)
             if n < count - 1 and t_out > 0:  # blend the end of this item into the start of the next
                 typ, secs, a = trans[n]
-                a_in, a_pre, a_x = inputs_for(n, it["duration"] - a * secs, secs)
-                b_in, b_pre, b_x = inputs_for(n + 1, -a * secs, secs)
+                count_f = frames(secs)
+                if count_f <= 0:
+                    continue
+                a_in, a_pre, a_x = inputs_for(n, it["duration"] - a * secs, secs + spare)
+                b_in, b_pre, b_x = inputs_for(n + 1, -a * secs, secs + spare)
                 graph = (
                     f"[0:v]{a_pre}{picture(n, 'a')}{a_x},setpts=PTS-STARTPTS[a];"
                     f"[1:v]{b_pre}{picture(n + 1, 'b')}{b_x},setpts=PTS-STARTPTS[b];"
@@ -319,7 +336,7 @@ def render_month(
                 )
                 tclip = work / f"trans_{n:04d}.mp4"
                 _run([ff, "-y", "-v", "error", *a_in, *b_in, "-filter_complex", graph, "-map", "[v]",
-                      "-an", "-t", f"{secs:.3f}", *enc, str(tclip)])  # fmt: skip
+                      "-an", "-frames:v", str(count_f), *enc, str(tclip)])  # fmt: skip
                 clips.append(tclip)
 
         listing = work / "list.txt"
@@ -327,16 +344,16 @@ def render_month(
         video = work / "video.mp4"
         _run([ff, "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(listing), "-c", "copy", str(video)])
 
-        total = tl["total"]
+        total = done / fps  # the picture decides how long the video is; sound is padded or trimmed to match
         inputs, agraph, nxt = audio_graph(tl, month_dir, items, video, total)
         cap_inputs, cgraph, has_caps = caption_graph(tl, work, (w, h), fps, total, nxt)
-        graph = ";".join(g for g in (agraph, cgraph) if g)
+        graph = ";".join(g for g in (agraph, "[aout]apad[afull]", cgraph) if g)
         out.parent.mkdir(parents=True, exist_ok=True)
         part = out.with_name(out.stem + ".part" + out.suffix)
         part.unlink(missing_ok=True)
         vmap, vcodec = ("[vout]", enc) if has_caps else ("0:v", ["-c:v", "copy"])
         _run([ff, "-y", "-v", "error", *inputs, *cap_inputs, "-filter_complex", graph, "-map", vmap,
-              "-map", "[aout]", *vcodec, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+              "-map", "[afull]", *vcodec, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
               "-t", f"{total:.3f}", str(part)])  # fmt: skip
         part.replace(out)  # only a finished video ever takes the place of the previous one
     return out
