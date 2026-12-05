@@ -8,6 +8,7 @@ as overlays and the music (all song layers, plus any kept clip sound) is mixed i
 
 from __future__ import annotations
 
+import math
 import subprocess
 import tempfile
 from functools import lru_cache
@@ -33,11 +34,16 @@ XFADES = {
 ALIGN = {"start": 0.0, "center": 0.5, "end": 1.0}  # how much of a blend lies BEFORE the cut
 MIN_BODY = 0.1  # every item keeps at least this much un-blended screen time
 PREVIEW_SIZE = (640, 360)
+# one item or blend takes seconds; far past this, ffmpeg is stuck rather than slow
+PIECE_LIMIT, PIECE_LIMIT_PER_SECOND = 300, 30
 
 
-def _run(cmd: list[str]) -> None:
+def _run(cmd: list[str], limit: float | None = None) -> None:
     try:
-        subprocess.run(cmd, check=True, capture_output=True)
+        subprocess.run(cmd, check=True, capture_output=True, timeout=limit)
+    except subprocess.TimeoutExpired as e:
+        files = ", ".join(Path(cmd[i + 1]).name for i, a in enumerate(cmd[:-1]) if a == "-i")
+        raise RuntimeError(f"ffmpeg got stuck for {limit:.0f} s and was stopped, while reading: {files}") from e
     except subprocess.CalledProcessError as e:
         raise RuntimeError(e.stderr.decode(errors="replace")[-1500:] or "ffmpeg failed") from e
 
@@ -269,7 +275,10 @@ def render_month(
             """
             kind, path = source(n)
             if kind == "img":
-                return ["-loop", "1", "-framerate", str(fps), "-t", f"{dur:.3f}", "-i", str(path)], "", ""
+                # Decode the picture once and repeat that frame. Asking ffmpeg to loop the file instead
+                # (-loop 1) never ends on pictures with stray bytes after the image, as some apps save them.
+                hold = f"loop=loop={math.ceil(dur * fps)}:size=1:start=0,settb=1/{fps},setpts=N,"
+                return ["-i", str(path)], hold, ""
             it = items[n]
             sp = item_speed(it)
             raw = it["src_in"] + offset * sp
@@ -320,7 +329,8 @@ def render_month(
                 if f_out:
                     vf += f",fade=t=out:st={length - f_out:.3f}:d={f_out:.3f}:color={color}"
                 clip = work / f"clip_{n:04d}.mp4"
-                _run([ff, "-y", "-v", "error", *inp, "-vf", vf, "-an", "-frames:v", str(count_f), *enc, str(clip)])
+                _run([ff, "-y", "-v", "error", *inp, "-vf", vf, "-an", "-frames:v", str(count_f), *enc, str(clip)],
+                     limit=PIECE_LIMIT + PIECE_LIMIT_PER_SECOND * length)  # fmt: skip
                 clips.append(clip)
             if n < count - 1 and t_out > 0:  # blend the end of this item into the start of the next
                 typ, secs, a = trans[n]
@@ -336,7 +346,8 @@ def render_month(
                 )
                 tclip = work / f"trans_{n:04d}.mp4"
                 _run([ff, "-y", "-v", "error", *a_in, *b_in, "-filter_complex", graph, "-map", "[v]",
-                      "-an", "-frames:v", str(count_f), *enc, str(tclip)])  # fmt: skip
+                      "-an", "-frames:v", str(count_f), *enc, str(tclip)],
+                     limit=PIECE_LIMIT + PIECE_LIMIT_PER_SECOND * secs)  # fmt: skip
                 clips.append(tclip)
 
         listing = work / "list.txt"
