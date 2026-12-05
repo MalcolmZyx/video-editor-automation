@@ -22,6 +22,7 @@ import yaml
 
 from .cache import FileCache
 from .dedupe import dedupe_photos
+from .framing import BACKGROUNDS, BLUR_RANGE, ITEM_DEFAULTS, POS_RANGE, ZOOM_RANGE, normal_angle
 from .ingest import scan_month
 from .moments import pick_start, score_video
 from .music import analyze_track
@@ -38,6 +39,7 @@ SETTINGS = {
     "sound": "sound",
     "card": "card",
     "captions": "caption_style",
+    "frame": "frame",
 }
 
 
@@ -214,6 +216,7 @@ def _base_item(item_id: str, kind: str) -> dict:
         "keep_audio": None,  # videos: None = follow sound.keep_video_sound, True/False = force
         "audio_volume": 1.0,  # videos: multiplier on sound.video_volume for this clip
         "speed": 1.0,  # videos: playback speed (0.25 = slow motion, 2 = double speed)
+        **ITEM_DEFAULTS,  # rotate / zoom / pos_x / pos_y / flip / background (None = month default)
         "fade_in": None,  # seconds to fade in from the fade colour; None = automatic
         "fade_out": None,  # seconds to fade out to the fade colour; None = automatic
         "transition_type": None,  # how this item leads into the next; None = month default
@@ -436,6 +439,16 @@ def sanitize(tl: dict) -> None:
         i["audio_volume"] = _num(i.get("audio_volume"), 0, 4, 1.0)
         i["speed"] = item_speed(i)
         i["src_in"] = _num(i.get("src_in"), 0, 86400, 0.0)
+        i["rotate"] = normal_angle(_num(i.get("rotate"), -3600, 3600, 0.0))
+        i["zoom"] = _num(i.get("zoom"), *ZOOM_RANGE, 1.0)
+        i["pos_x"] = _num(i.get("pos_x"), *POS_RANGE, 0.0)
+        i["pos_y"] = _num(i.get("pos_y"), *POS_RANGE, 0.0)
+        i["flip"] = i.get("flip") is True
+        i["background"] = i.get("background") if i.get("background") in BACKGROUNDS else None
+    frame = tl.get("frame")
+    if frame is not None:
+        frame["background"] = frame.get("background") if frame.get("background") in BACKGROUNDS else "black"
+        frame["blur"] = _num(frame.get("blur"), *BLUR_RANGE, 1.0)
     for c in tl.get("captions", []):
         c["start"] = _num(c.get("start"), 0, 86400, 0.0)
         c["end"] = max(_num(c.get("end"), 0, 86400, c["start"] + 3), c["start"] + 0.1)

@@ -100,6 +100,7 @@ class Review:
                 tl = load_timeline(self.path)
                 tl["restored_from_backup"] = True
             tl.setdefault("rev", 0)  # the browser sends this back so a stale window can be spotted
+            tl.setdefault("frame", dict(load_config()["frame"]))  # months planned before this setting existed
             if self._files_moved(tl):  # e.g. sorted into photos/ and videos/ after planning: follow them
                 tl = refresh_timeline(tl, self.dir)
                 self._write(tl)

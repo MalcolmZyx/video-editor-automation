@@ -108,6 +108,11 @@ STEP 4 - What to try in the editor, in this order
     it near the bottom or top of the page. The page scrolls; drop on a picture to place them all there.
 12. Old leftovers: if Dropped shows "Send N borrowed back", press it - those files return to their months.
 
+14. Framing: click a picture's "adjust..." on its card. In the right-hand panel turn it 90 degrees, set Zoom to 150,
+    then drag the picture in the live preview and scroll the mouse wheel over it. Try "Fill the screen" and
+    "Reset framing"; Ctrl+Z undoes.
+15. Blurred background: Month settings > Picture background > "blurred copy of the picture". Vertical photos and
+    videos get a blurred copy of themselves instead of black bars. Render preview and check it looks the same.
 
 STEP 5 - Render from the command line (optional)
 -------------------------------------------------------------------------------------

@@ -112,6 +112,17 @@ pictures, they all move together and keep their order.
 Videos have a **speed** (0.25× slow motion to 4× fast) on their storyboard card and in the right-hand panel. A sped-up
 clip shows the same footage in less time and its sound follows the speed. Photos and colour cards have no speed.
 
+### Rotate, zoom, move, mirror and blurred background
+Every photo and video can be reframed. Its storyboard card has turn-left / turn-right buttons and **adjust…**, which
+opens the **Framing** controls in the right-hand panel: 90° turns, mirror, any angle (to straighten), zoom 25–800%,
+position, and what shows **behind it** (black, or a blurred and darkened copy of the same picture). **Fill the screen**
+zooms just far enough to hide every empty edge. In the live preview, drag the picture to move it; once it is selected,
+the mouse wheel zooms. With several items selected you can turn, zoom, fill or set the background for all of them.
+
+To blur the black bars everywhere at once (vertical phone videos, for example), open **Month settings → Picture
+background** and choose *blurred copy of the picture*; individual items can still override it. Items you have not
+reframed look exactly as before.
+
 ## Media panel, borrowing and combined months
 
 The **Media** section lists every photo/clip of every month. Drag one onto the Clips row (or double-click it, or tick

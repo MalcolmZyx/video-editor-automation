@@ -43,6 +43,10 @@ sound:
   music_volume: 1.0         # 1.0 = unchanged
   video_volume: 0.35        # clip sound level; low so it sits in the background under the music
 
+frame:                  # what shows around pictures and clips that do not fill the whole frame
+  background: black     # black | blur (a blurred copy of the picture); override per item in the editor
+  blur: 1.0             # blur strength, 0.25 - 3
+
 captions:               # defaults for new captions (each caption can override everything)
   font: ""              # font file name (e.g. "arial.ttf"); empty = default font
   size: 5.5             # text height as % of the frame height

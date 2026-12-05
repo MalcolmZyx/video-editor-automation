@@ -16,7 +16,8 @@ from pathlib import Path
 from PIL import Image, ImageOps
 
 from .combine import resolve_src
-from .ingest import find_tool
+from .framing import framing, framing_filter
+from .ingest import _video_info, find_tool
 from .overlays import make_caption_image, make_card_image
 from .pipeline import item_speed, item_src, song_path
 
@@ -244,6 +245,22 @@ def render_month(
                 return "img", _upright(resolve_src(month_dir, item_src(it)), work)
             return "vid", resolve_src(month_dir, item_src(it))
 
+        sizes: dict[int, tuple[int, int]] = {}
+
+        def picture(n: int, tag: str = "") -> str:
+            """Filters that put item n into the frame: plain fit on black unless it has been reframed."""
+            f = framing(tl, items[n])
+            if f is None:
+                return _fit(w, h, fps)
+            if n not in sizes:  # as displayed, i.e. after the phone's own rotation tag
+                kind, path = source(n)
+                if kind == "img":
+                    with Image.open(path) as im:
+                        sizes[n] = im.size
+                else:
+                    sizes[n] = _video_info(path)[:2]
+            return framing_filter(f, sizes[n], w, h, fps, tag)
+
         def inputs_for(n: int, offset: float, dur: float) -> tuple[list[str], str, str]:
             """Input args, a speed filter (goes first) and a padding filter (goes last) giving `dur` seconds
             of item n starting `offset` seconds into it (as played, so after any speed change).
@@ -280,7 +297,7 @@ def render_month(
             u0 = (1 - a_in) * t_in  # the first part of this item is already on screen in the incoming blend
             body = it["duration"] - u0 - a_out * t_out
             inp, pre, extra = inputs_for(n, u0, body)
-            vf = pre + _fit(w, h, fps) + extra
+            vf = pre + picture(n) + extra
             f_in, f_out = month_fades(tl, it, n, count)
             f_in = 0.0 if t_in else min(f_in, body)
             f_out = 0.0 if t_out else min(f_out, body)
@@ -296,8 +313,8 @@ def render_month(
                 a_in, a_pre, a_x = inputs_for(n, it["duration"] - a * secs, secs)
                 b_in, b_pre, b_x = inputs_for(n + 1, -a * secs, secs)
                 graph = (
-                    f"[0:v]{a_pre}{_fit(w, h, fps)}{a_x},setpts=PTS-STARTPTS[a];"
-                    f"[1:v]{b_pre}{_fit(w, h, fps)}{b_x},setpts=PTS-STARTPTS[b];"
+                    f"[0:v]{a_pre}{picture(n, 'a')}{a_x},setpts=PTS-STARTPTS[a];"
+                    f"[1:v]{b_pre}{picture(n + 1, 'b')}{b_x},setpts=PTS-STARTPTS[b];"
                     f"[a][b]xfade=transition={typ}:duration={secs:.3f}:offset=0,format=yuv420p[v]"
                 )
                 tclip = work / f"trans_{n:04d}.mp4"

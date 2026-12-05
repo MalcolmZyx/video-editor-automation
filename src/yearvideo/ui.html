@@ -98,7 +98,12 @@
   #player .tabs { display:flex; gap:4px; }
   #player .tabs button { padding:3px 10px; font-size:13px; }
   .stage { position:relative; width:100%; aspect-ratio:16/9; background:#000; overflow:hidden; border-radius:6px; user-select:none; touch-action:none; }
-  .stage .m { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; background:#000; display:none; }
+  .stage .m { position:absolute; inset:0; width:100%; height:100%; background:#000; display:none; overflow:hidden; }
+  .stage .m .fg { position:absolute; left:0; top:0; width:100%; height:100%; max-width:none; max-height:none; object-fit:contain; pointer-events:none; }
+  .stage .m .bg { position:absolute; left:-10%; top:-10%; width:120%; height:120%; display:none; pointer-events:none; }
+  .stage .m.pic { cursor:move; }
+  .turns { display:flex; gap:4px; align-items:center; flex-wrap:wrap; }
+  .turns button { padding:2px 8px; }
   .stage .fadeov { position:absolute; inset:0; pointer-events:none; opacity:0; z-index:5; }
   .stage .caps { position:absolute; inset:0; overflow:hidden; pointer-events:none; z-index:6; }
   .stage .cap { position:absolute; transform-origin:center; white-space:pre-wrap; line-height:1.25; pointer-events:auto; cursor:move; }
@@ -318,6 +323,9 @@ const INFO = {
   manual_len: "The length of the month in manual music mode. The photos and clips are re-timed to fit this length. Dragging a song in the timeline no longer changes it, so you can slide music around freely. 'Follow the music' sets the length to where your music ends.",
   keep_item: "Untick to leave this out of the video. It stays in the Dropped list so you can restore it.",
   len_item: "How long this shows. Empty = automatic: the editor chooses so the month fits the music (within your Lengths settings). The grey text shows what it is using right now.",
+  frame_item: "Turn, mirror, zoom and move this photo or clip inside the video frame. In the live preview you can also drag the picture to move it, and scroll the mouse wheel over it to zoom (click it first). 'Fill the screen' zooms just far enough to hide any empty edges. Behind it: black, or a blurred copy of the picture.",
+  frame_bg: "What shows around photos and clips that don't fill the whole screen (for example vertical phone videos): plain black bars, or a blurred, darkened copy of the same picture. Each item can override this in the panel on the right.",
+  frame_blur: "How soft the blurred background is. 100% is the normal amount.",
   speed_item: "How fast this clip plays: 0.5 = slow motion, 2 = double speed. A sped-up clip shows the same footage in less time, so it gets shorter; sound follows the speed. Photos and colour cards cannot change speed.",
   trim: "Opens the clip so you can pick exactly where it starts and ends while watching it. 'Auto' = the editor picks the best moment for you.",
   sound_item: "default: follow the month setting. keep: play this clip's own sound quietly under the music. mute: no clip sound. The number multiplies the clip's loudness.",
@@ -338,6 +346,9 @@ const SETTINGS = [
     ['beat_sync','Cuts follow the beat','select',['off','snap','on_beat'],'beat_sync'],
     ['beat_strength','Snap strength','range',{min:0,max:1,step:.05},'beat_strength'],
     ['beat_every','Use every Nth beat','select',[1,2,4],'beat_every'] ]},
+  { title:'Picture background', rows:[
+    ['frame.background','Behind pictures that don\u2019t fill the screen','select',[['black','black bars'],['blur','blurred copy of the picture']],'frame_bg'],
+    ['frame.blur','Blur strength','range',{min:.25,max:3,step:.05},'frame_blur'] ]},
   { title:'Transitions between items', rows:[
     ['transition.type','Style (fade = cross-dissolve)','select',TRANSITIONS,'transition'],
     ['transition.seconds','Length (s)','number',{step:.1,min:.1,max:3},'transition_s'],
@@ -437,12 +448,14 @@ function pushUndo() { if (undoPending) return; redoStack.length = 0; undoStack.p
 let dirty = false, retryN = 0;
 const draftKey = () => 'yv_draft_' + cur;
 function writeDraft() { try { lsSet(draftKey(), JSON.stringify({ rev: tl.rev, ts: Date.now(), tl })); } catch (_) { /* too big: fine */ } }
-function saveSoon() { pushUndo(); dirty = true; writeDraft(); clearTimeout(saving); $('status').textContent = 'saving…'; renderLive(); drawTimeline(); saving = setTimeout(save, 350); }
+let edits = 0, saveChain = Promise.resolve();
+function saveSoon() { edits++; pushUndo(); dirty = true; writeDraft(); clearTimeout(saving); $('status').textContent = 'saving…'; renderLive(); drawTimeline(); saving = setTimeout(save, 350); }
 function banner(msg) { const b = $('saveBanner'); if (!msg) { b.style.display = 'none'; return; } $('sbMsg').textContent = msg; b.style.display = 'flex'; }
-async function save() {
+function save() { return (saveChain = saveChain.catch(() => {}).then(doSave)); }   // one save at a time
+async function doSave() {
   if (dragging) { saving = setTimeout(save, 200); return; }
   clearTimeout(saving);
-  let fresh;
+  let fresh; const sent = edits;
   try { fresh = await api('/api/timeline', tl); }
   catch (e) {
     if (e.stale) { banner('Not saved: this month changed in another window. Reload to get the latest.'); return; }
@@ -453,7 +466,7 @@ async function save() {
   }
   if (retryN) notify('Saved after the connection came back; nothing was lost.', 'ok');
   retryN = 0; banner('');
-  if (dragging) return;
+  if (dragging || edits !== sent) { tl.rev = fresh.rev; if (dragging) saving = setTimeout(save, 200); return; }   // changed meanwhile: keep it, save again
   tl = fresh; dirty = false; lsSet(draftKey(), null); undoPending = false; lastSaved = JSON.stringify(tl); drawAll();
 }
 window.addEventListener('beforeunload', (e) => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
@@ -871,6 +884,49 @@ async function init() {
     await wait(600); const rest = main.scrollTop; await wait(500); log.push('stops:' + (main.scrollTop === rest));
     document.title = 'DRAG2 ' + log.join(' | ');
   }
+  if (location.hash === '#frame' || location.hash === '#framedemo') {   // rotate / zoom / move / mirror / blurred backdrop
+    const log = []; window.onerror = (m) => log.push('JSERR ' + m);
+    const wait = (ms) => new Promise(r => setTimeout(r, ms));
+    const saved = async () => (await (await fetch(`/api/timeline?m=${encodeURIComponent(cur)}`)).json());
+    await wait(1500);
+    const P = kept().find(x => x.kind === 'photo').id, V = kept().find(x => x.kind === 'video').id, get = (id) => tl.items.find(x => x.id === id);
+    const q = (s) => document.querySelector('#insp ' + s), el = (id) => media.get(id);
+    selectItem(P, true); await wait(1200);
+    if (location.hash === '#framedemo') { tl.frame.background = 'blur'; get(P).rotate = 90; get(P).zoom = .8; saveSoon(); await wait(1500); selectItem(P, true); setTime(2.5); document.querySelector('[data-sec="story"]').scrollIntoView(); await wait(1500); return; }
+    log.push('panel:' + !!q('[data-fr="zoom"]'), 'monthSetting:' + !!document.querySelector('[data-p="frame.background"]'));
+    q('[data-turn="90"]').click(); await wait(1200);
+    log.push('turned:' + get(P).rotate, 'css:' + el(P).fg.style.transform, 'thumb:' + document.querySelector(`#kept .card[data-id="${CSS.escape(P)}"] .thumb`).style.transform.slice(0, 13));
+    const z = q('input[type=number][data-fr="zoom"]'); z.value = '150'; z.dispatchEvent(new Event('change')); await wait(1200);
+    log.push('zoom:' + get(P).zoom);
+    const bg = document.querySelector('[data-p="frame.background"]'); bg.value = 'blur'; bg.dispatchEvent(new Event('change')); await wait(1500);
+    const px = el(P).bg.getContext('2d').getImageData(120, 67, 1, 1).data;
+    log.push('blur:' + el(P).bg.style.display, 'painted:' + (px[3] > 0), 'filter:' + el(P).bg.style.filter.slice(0, 5));
+    const st = $('stage'), r = st.getBoundingClientRect(), ev = (t, x, y) => st.dispatchEvent(new PointerEvent(t, { bubbles:true, cancelable:true, button:0, pointerId:1, clientX:x, clientY:y }));
+    st.setPointerCapture = () => {};
+    ev('pointerdown', r.left + 50, r.top + 50); ev('pointermove', r.left + 50 + r.width * .2, r.top + 50 + r.height * .1); ev('pointerup', r.left + 50 + r.width * .2, r.top + 50 + r.height * .1); await wait(1300);
+    log.push('dragged:' + get(P).pos_x.toFixed(2) + ',' + get(P).pos_y.toFixed(2));
+    ev('pointerdown', r.left + 60, r.top + 60); ev('pointerup', r.left + 60, r.top + 60); await wait(300);
+    log.push('clickKeeps:' + get(P).pos_x.toFixed(2));
+    const wheel = new WheelEvent('wheel', { bubbles:true, cancelable:true, deltaY:-200 }); st.dispatchEvent(wheel); await wait(1300);
+    log.push('wheel:' + get(P).zoom.toFixed(2), 'noScroll:' + wheel.defaultPrevented);
+    q('[data-fill]').click(); await wait(1300);
+    const f = el(P).fg.getBoundingClientRect(), s2 = st.getBoundingClientRect();
+    log.push('fill:' + get(P).zoom + '/' + get(P).pos_x, 'covers:' + (f.left <= s2.left + 1 && f.right >= s2.right - 1 && f.top <= s2.top + 1 && f.bottom >= s2.bottom - 1));
+    q('[data-mirror]').click(); await wait(1200); log.push('mirror:' + get(P).flip);
+    q('[data-frreset]').click(); await wait(1200); log.push('reset:' + (get(P).zoom === 1 && get(P).rotate === 0 && !get(P).flip));
+    document.dispatchEvent(new KeyboardEvent('keydown', { key:'z', ctrlKey:true, bubbles:true })); await wait(1500); log.push('undo:' + get(P).flip);
+    selectItem(V, true); await wait(1500);
+    document.querySelector(`#kept .card[data-id="${CSS.escape(V)}"] [data-f="rotr"]`).click(); await wait(1800);
+    const vp = el(V).bg.getContext('2d').getImageData(120, 67, 1, 1).data;
+    log.push('video:' + get(V).rotate, 'vbg:' + (vp[3] > 0), 'vsize:' + el(V).fg.videoWidth);
+    togglePlay(); await wait(900); togglePlay(); log.push('played:' + (shown.size > 0));
+    msel = new Set([P, V]); sel = { type:'item', id:V }; drawInspector();
+    document.querySelector('#insp [data-g="rotr"]').click(); await wait(1500);
+    log.push('group:' + get(P).rotate + ',' + get(V).rotate);
+    get(P).zoom = 2; saveSoon(); clearTimeout(saving); const first = save(); get(V).zoom = 3; saveSoon(); await first; await wait(1800);   // an edit while a save is on its way
+    const disk = await saved(); log.push('both:' + disk.items.find(x => x.id === P).zoom + ',' + disk.items.find(x => x.id === V).zoom, 'banner:' + ($('saveBanner').style.display === 'none'));
+    document.title = 'FRAME ' + log.join(' | ');
+  }
   if (location.hash === '#media') {
     const log = []; window.onerror = (m) => log.push('JSERR ' + m);
     const wait = (ms) => new Promise(r => setTimeout(r, ms));
@@ -1194,6 +1250,9 @@ function card(it, idx) {
       <input type="text" data-f="text" placeholder="optional centred text" value="${esc(it.text || '')}">` : `
       <div class="row"><label class="lbl"><input type="checkbox" data-f="keep" ${it.keep ? 'checked' : ''}> keep ${i('keep_item')}</label></div>`}
     <div class="row"><span class="lbl">length ${i('len_item')}</span>${lenInp}</div>
+    ${canFrame(it) ? `<div class="row"><span class="lbl" title="${esc(framingNote(it))}">frame ${i('frame_item')}</span>
+      <span class="turns"><button data-f="rotl" title="Turn left 90°">⟲</button><button data-f="rotr" title="Turn right 90°">⟳</button><button data-f="frm" title="Zoom, move, mirror, blurred background…">adjust…</button></span></div>
+      ${framingNote(it) ? `<div class="name">framing: <b>${esc(framingNote(it))}</b></div>` : ''}` : ''}
     ${it.kind === 'video' ? `<div class="sub">
       <div class="row"><span class="lbl">plays ${fmt(it.src_in)}–${fmt((it.src_in || 0) + (dur || 0) * (it.speed || 1))}s of ${fmt(it.source_duration)}s ${i('trim')}</span>
         <button data-f="trim">Trim…</button></div>
@@ -1228,6 +1287,8 @@ function card(it, idx) {
       if (el.tagName !== 'BUTTON') return;
       const it = live(); if (!it) return; const idx = tl.items.indexOf(it);
       if (f === 'trim') return openTrim(it);
+      if (f === 'rotl' || f === 'rotr') return rotateItems([it], f === 'rotl' ? -90 : 90);
+      if (f === 'frm') { $('dock').classList.remove('min'); return selectItem(it.id, true); }
       if (f === 'back') { await act('/api/borrow', { action:'return', ids:[it.id] }); mediaData = null; return drawAll(); }
       if (f === 'dup') return duplicateIds([it.id], false);
       if (f === 'addcard') { await act('/api/card', { after_id: it.id }); return drawAll(); }
@@ -1255,6 +1316,7 @@ function card(it, idx) {
     };
   });
   const th = d.querySelector('.thumb');
+  if (canFrame(it) && th) th.style.transform = thumbTurn(it);
   if (it.keep && th) {                       // drag the picture to reorder (the arrows still work)
     th.draggable = true; th.title = "Drag to move it anywhere (hold near the top or bottom to scroll). Ctrl/Shift+click selects several to move together.";
     th.ondragstart = (e) => {
@@ -1441,16 +1503,163 @@ function mediaFor(it) {
   let el = media.get(it.id);
   if (el) return el;
   const stage = $('stage');
-  if (it.kind === 'photo') { el = document.createElement('img'); el.src = `/img/${encodeURIComponent(cur)}/${enc(isrc(it))}`; }
-  else if (it.kind === 'video') {
-    el = document.createElement('video'); el.preload = 'auto'; el.playsInline = true; el.muted = true;
-    el.src = `/vproxy/${encodeURIComponent(cur)}/${enc(isrc(it))}`;
-    el.onerror = () => { if (!el.dataset.fb) { el.dataset.fb = 1; el.src = `/media/${encodeURIComponent(cur)}/${enc(isrc(it))}`; } };
-  } else { el = document.createElement('div'); el.style.display = 'grid'; el.style.placeItems = 'center'; el.style.textAlign = 'center'; el.style.padding = '8%'; }
-  el.className = 'm';
+  el = document.createElement('div'); el.className = 'm';
+  if (it.kind !== 'card') {          // a box holding the picture and, when asked for, its blurred backdrop
+    const bg = document.createElement('canvas'); bg.className = 'bg'; bg.width = 240; bg.height = 135;
+    let fg;
+    if (it.kind === 'photo') { fg = document.createElement('img'); fg.src = `/img/${encodeURIComponent(cur)}/${enc(isrc(it))}`; }
+    else {
+      fg = document.createElement('video'); fg.preload = 'auto'; fg.playsInline = true; fg.muted = true;
+      fg.src = `/vproxy/${encodeURIComponent(cur)}/${enc(isrc(it))}`;
+      fg.onerror = () => { if (!fg.dataset.fb) { fg.dataset.fb = 1; fg.src = `/media/${encodeURIComponent(cur)}/${enc(isrc(it))}`; } };
+    }
+    fg.className = 'fg'; fg.draggable = false;
+    const redraw = () => { const x = tl.items.find(y => y.id === it.id); if (x) drawFraming(el, x); };
+    for (const ev of ['load', 'loadedmetadata', 'loadeddata', 'seeked']) fg.addEventListener(ev, redraw);
+    el.fg = fg; el.bg = bg; el.classList.add('pic'); el.append(bg, fg);
+  }
   stage.insertBefore(el, $('fadeov'));
   media.set(it.id, el);
   return el;
+}
+
+// ---- framing: rotate / mirror / zoom / move / blurred background (same rules as framing.py)
+const FRAME0 = { rotate:0, zoom:1, pos_x:0, pos_y:0, flip:false, background:null };
+const normAngle = (a) => { a %= 360; if (a <= -180) a += 360; else if (a > 180) a -= 360; return Math.round(a * 100) / 100 + 0; };
+const frameOf = (it) => Object.fromEntries(Object.entries(FRAME0).map(([k, v]) => [k, it[k] ?? v]));
+const backdrop = (it) => it.background || (tl.frame && tl.frame.background) || 'black';
+const isFramed = (it) => Object.entries(frameOf(it)).some(([k, v]) => v !== FRAME0[k]);
+const canFrame = (it) => !!it && (it.kind === 'photo' || it.kind === 'video');
+const frameSize = () => (tl.output && tl.output.resolution) || [1920, 1080];
+const naturalSize = (fg) => [fg.naturalWidth || fg.videoWidth || 0, fg.naturalHeight || fg.videoHeight || 0];
+function drawFraming(el, it) {
+  const fg = el.fg; if (!fg) return;
+  const f = frameOf(it), [nw, nh] = naturalSize(fg), [W, H] = frameSize(), blur = backdrop(it) === 'blur';
+  const q = ((Math.round(normAngle(f.rotate) / 90) % 4) + 4) % 4, tw = q % 2 ? nh : nw, th = q % 2 ? nw : nh;
+  if (!nw || !nh) { Object.assign(fg.style, { left:'0', top:'0', width:'100%', height:'100%', transform:'' }); el.bg.style.display = 'none'; return; }
+  const k = Math.min(W / tw, H / th) * f.zoom, wp = nw * k / W * 100, hp = nh * k / H * 100;
+  Object.assign(fg.style, { width: wp + '%', height: hp + '%', left: ((0.5 + f.pos_x) * 100 - wp / 2) + '%', top: ((0.5 + f.pos_y) * 100 - hp / 2) + '%',
+    transform: `rotate(${f.rotate}deg)${f.flip ? ' scaleX(-1)' : ''}` });
+  el.bg.style.display = blur ? 'block' : 'none';
+  if (!blur) return;
+  const c = el.bg.getContext('2d'), CW = el.bg.width, CH = el.bg.height;
+  el.bg.style.filter = `blur(${($('stage').clientHeight * 0.03 * ((tl.frame && tl.frame.blur) || 1)).toFixed(1)}px) brightness(.7)`;
+  const cover = (x, y, w, h) => {
+    const s = Math.max(w / tw, h / th);
+    c.save(); c.beginPath(); c.rect(x, y, w, h); c.clip(); c.translate(x + w / 2, y + h / 2); c.rotate(q * Math.PI / 2); if (f.flip) c.scale(-1, 1);
+    try { c.drawImage(fg, -nw * s / 2, -nh * s / 2, nw * s, nh * s); } catch (_) { /* not decoded yet */ }
+    c.restore();
+  };
+  cover(0, 0, CW, CH);                        // the margin the blur bleeds in from
+  cover(CW / 12, CH / 12, CW / 1.2, CH / 1.2);   // the part behind the frame
+}
+// zoom that just hides every empty edge, whatever the angle
+function fillZoom(it, nw, nh) {
+  const a = normAngle(it.rotate || 0), near = Math.round(a / 90), q = ((near % 4) + 4) % 4, fine = (a - 90 * near) * Math.PI / 180;
+  const [W, H] = frameSize(), tw = q % 2 ? nh : nw, th = q % 2 ? nw : nh, c = Math.cos(fine), s = Math.abs(Math.sin(fine));
+  const need = Math.max((W * c + H * s) / tw, (W * s + H * c) / th);
+  return clamp(Math.ceil(need / Math.min(W / tw, H / th) * 1000) / 1000, .25, 8);
+}
+function fillScreen(list) {
+  let missed = 0;
+  for (const it of list) {
+    const el = mediaFor(it), [nw, nh] = naturalSize(el.fg);
+    if (!nw) { missed++; el.fg.addEventListener(it.kind === 'photo' ? 'load' : 'loadedmetadata', () => { const x = tl.items.find(y => y.id === it.id); if (x) fillScreen([x]); }, { once:true }); continue; }
+    Object.assign(it, { zoom: fillZoom(it, nw, nh), pos_x: 0, pos_y: 0 });
+  }
+  if (missed < list.length) { saveSoon(); drawInspector(); }
+}
+function rotateItems(list, by) { list.forEach(x => { x.rotate = normAngle((x.rotate || 0) + by); }); saveSoon(); drawInspector(); drawStoryboard(); }
+function shownPicture() {       // the photo / clip on top in the live preview right now
+  const K = kept(); if (!K.length) return null;
+  const ids = [...shown];
+  if (sel && sel.type === 'item' && ids.includes(sel.id)) { const it = tl.items.find(x => x.id === sel.id); if (canFrame(it)) return it; }
+  const t = clamp(T, 0, total()), it = K.find(x => t < x.start + x.duration - 1e-6) || K[K.length - 1];
+  return canFrame(it) ? it : null;
+}
+function initStageFraming() {
+  const stage = $('stage');
+  stage.addEventListener('pointerdown', (e) => {
+    if (!tl || tab !== 'live' || e.button !== 0 || playing || e.target.closest('.cap')) return;
+    const it = shownPicture(); if (!it) return;
+    e.preventDefault();
+    if (!(sel && sel.type === 'item' && sel.id === it.id) || msel.size) selectItem(it.id, false, false);
+    const r = stage.getBoundingClientRect(), x0 = e.clientX, y0 = e.clientY, px = it.pos_x || 0, py = it.pos_y || 0;
+    let moved = false;
+    const move = (ev) => {
+      if (!moved && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 4) return;
+      moved = true; dragging = true;
+      const x = clamp(px + (ev.clientX - x0) / r.width, -3, 3), y = clamp(py + (ev.clientY - y0) / r.height, -3, 3);
+      it.pos_x = Math.abs(x) < .012 ? 0 : Math.round(x * 1000) / 1000; it.pos_y = Math.abs(y) < .018 ? 0 : Math.round(y * 1000) / 1000;
+      renderLive(); fillFrameFields(it);
+    };
+    const up = () => { stage.removeEventListener('pointermove', move); stage.removeEventListener('pointerup', up); stage.removeEventListener('pointercancel', up); if (moved) { dragging = false; saveSoon(); } };
+    stage.setPointerCapture(e.pointerId);
+    stage.addEventListener('pointermove', move); stage.addEventListener('pointerup', up); stage.addEventListener('pointercancel', up);
+  });
+  stage.addEventListener('wheel', (e) => {      // only for the selected picture, so scrolling past the preview changes nothing
+    if (!tl || tab !== 'live' || playing || !sel || sel.type !== 'item' || msel.size > 1 || !shown.has(sel.id)) return;
+    const it = tl.items.find(x => x.id === sel.id); if (!canFrame(it)) return;
+    e.preventDefault();
+    let z = clamp((it.zoom || 1) * Math.exp(-e.deltaY * 0.001), .25, 8);
+    if (Math.abs(z - 1) < .03 && Math.abs((it.zoom || 1) - 1) > .03) z = 1;
+    it.zoom = Math.round(z * 1000) / 1000; saveSoon(); fillFrameFields(it);
+  }, { passive:false });
+}
+function fillFrameFields(it) {
+  const f = frameOf(it), v = { rotate: f.rotate, zoom: Math.round(f.zoom * 100), pos_x: Math.round(f.pos_x * 100), pos_y: Math.round(f.pos_y * 100) };
+  document.querySelectorAll('#insp [data-fr]').forEach(el => { const k = el.dataset.fr; if (k in v && document.activeElement !== el) el.value = v[k]; });
+}
+function framingHtml(it) {
+  const f = frameOf(it), monthBg = (tl.frame && tl.frame.background) === 'blur' ? 'blurred' : 'black';
+  const num = (k, val, step, min, max) => `<input type="number" data-fr="${k}" step="${step}" min="${min}" max="${max}" value="${val}" style="width:78px">`;
+  const slide = (k, val, step, min, max) => `<input type="range" data-fr="${k}" step="${step}" min="${min}" max="${max}" value="${val}" style="width:100%;min-width:0">`;
+  const both = (k, val, step, min, max, smin, smax) => `<span style="display:flex;gap:6px">${num(k, val, step, min, max)}${slide(k, val, step, smin, smax)}</span>`;
+  const now = curTime(), here = now >= it.start && now <= it.start + it.duration;
+  return `<h3>Framing ${i('frame_item')}</h3>
+    ${here ? '' : '<div class="mut">Not on screen right now. <button data-frjump>Show it</button></div>'}
+    ${field('Turn', '<span class="turns"><button data-turn="-90" title="Turn left">⟲ 90°</button><button data-turn="90" title="Turn right">⟳ 90°</button><button data-mirror title="Mirror left to right">⇋ mirror' + (f.flip ? ' ✓' : '') + '</button></span>')}
+    ${field('Angle °', both('rotate', f.rotate, 1, -180, 180, -180, 180))}
+    ${field('Zoom %', both('zoom', Math.round(f.zoom * 100), 5, 25, 800, 25, 400))}
+    ${field('Move right %', num('pos_x', Math.round(f.pos_x * 100), 1, -300, 300))}
+    ${field('Move down %', num('pos_y', Math.round(f.pos_y * 100), 1, -300, 300))}
+    ${field('Behind it', `<select data-fr="background"><option value="">month default (${monthBg})</option><option value="black" ${f.background === 'black' ? 'selected' : ''}>black</option><option value="blur" ${f.background === 'blur' ? 'selected' : ''}>blurred picture</option></select>`)}
+    <div class="turns"><button data-fill title="Zoom in until there are no empty edges">Fill the screen</button><button data-frreset ${isFramed(it) ? '' : 'disabled'}>Reset framing</button></div>`;
+}
+function bindFraming(box, it) {
+  const read = (el) => {
+    const k = el.dataset.fr;
+    if (k === 'background') { it.background = el.value || null; return true; }
+    const v = parseFloat(el.value); if (Number.isNaN(v)) return false;
+    if (k === 'rotate') it.rotate = normAngle(v);
+    else if (k === 'zoom') it.zoom = clamp(v / 100, .25, 8);
+    else it[k] = clamp(v / 100, -3, 3);
+    box.querySelectorAll(`[data-fr="${k}"]`).forEach(o => { if (o !== el) o.value = el.value; });
+    return true;
+  };
+  box.querySelectorAll('[data-fr]').forEach(el => {
+    el.oninput = () => { if (read(el)) renderLive(); };
+    el.onchange = () => { if (read(el)) { saveSoon(); drawStoryboard(); } };
+  });
+  box.querySelectorAll('[data-turn]').forEach(b => b.onclick = () => rotateItems([it], +b.dataset.turn));
+  box.querySelector('[data-mirror]').onclick = () => { it.flip = !it.flip; saveSoon(); drawInspector(); drawStoryboard(); };
+  box.querySelector('[data-fill]').onclick = () => fillScreen([it]);
+  box.querySelector('[data-frreset]').onclick = () => { Object.assign(it, FRAME0); saveSoon(); drawInspector(); drawStoryboard(); };
+  const jump = box.querySelector('[data-frjump]');
+  if (jump) jump.onclick = () => { seekTo(it.start + Math.min(it.duration / 2, 1)); drawInspector(); };
+}
+function thumbTurn(it) {        // the storyboard picture turns and mirrors with the item
+  const q = ((Math.round(normAngle(it.rotate || 0) / 90) % 4) + 4) % 4;
+  return [q ? `rotate(${q * 90}deg)` : '', q % 2 ? 'scale(.5625)' : '', it.flip ? 'scaleX(-1)' : ''].join(' ').trim();
+}
+function framingNote(it) {
+  const f = frameOf(it), out = [];
+  if (f.rotate) out.push(+f.rotate.toFixed(1) + '°');
+  if (f.flip) out.push('mirrored');
+  if (f.zoom !== 1) out.push(Math.round(f.zoom * 100) + '%');
+  if (f.pos_x || f.pos_y) out.push('moved');
+  if (f.background) out.push(f.background === 'blur' ? 'blur' : 'black');
+  return out.join(' · ');
 }
 function alignA() { return ({ start:0, center:.5, end:1 })[tl.transition.align] ?? .5; }
 const ALIGNS = { start:0, center:.5, end:1 };
@@ -1482,9 +1691,9 @@ function wantsSound(it) {
   return it.keep_audio === null || it.keep_audio === undefined ? tl.sound.keep_video_sound : !!it.keep_audio;
 }
 function styleMedia(el, it, extra) {
-  el.style.display = el.tagName === 'DIV' ? 'grid' : 'block';
+  el.style.display = it.kind === 'card' ? 'grid' : 'block';
   el.style.opacity = '1'; el.style.transform = ''; el.style.clipPath = ''; el.style.zIndex = '1';
-  if (it.kind === 'card') { el.style.background = it.color; el.style.color = it.text_color; el.textContent = it.text || ''; el.style.fontSize = ($('stage').clientHeight / 8) + 'px'; }
+  if (it.kind === 'card') { el.style.placeItems = 'center'; el.style.textAlign = 'center'; el.style.padding = '8%'; el.style.boxSizing = 'border-box'; el.style.background = it.color; el.style.color = it.text_color; el.textContent = it.text || ''; el.style.fontSize = ($('stage').clientHeight / 8) + 'px'; }
   Object.assign(el.style, extra || {});
 }
 function syncVideo(el, it, u) {
@@ -1519,7 +1728,8 @@ function renderLive() {
     const place = (n, extra) => {
       const it = K[n], el = mediaFor(it), u = t - it.start;
       styleMedia(el, it, extra); used.add(it.id);
-      if (it.kind === 'video') syncVideo(el, it, u);
+      if (it.kind === 'video') syncVideo(el.fg, it, u);
+      if (canFrame(it)) drawFraming(el, it);
       const [fi, fo] = itemFades(K, n, tr);
       let fa = 0;
       if (fi > 0 && u < fi) fa = Math.max(fa, 1 - u / fi);
@@ -1554,7 +1764,7 @@ function renderLive() {
   const ov = $('fadeov');
   ov.style.background = fadeColor;
   ov.style.opacity = String(fadeAlpha);
-  for (const id of shown) if (!used.has(id)) { const el = media.get(id); if (el) { el.style.display = 'none'; if (el.tagName === 'VIDEO') el.pause(); } }
+  for (const id of shown) if (!used.has(id)) { const el = media.get(id); if (el) { el.style.display = 'none'; if (el.fg && el.fg.pause) el.fg.pause(); } }
   shown = used;
   renderCaptions();
   renderAudio();
@@ -1637,7 +1847,7 @@ function renderAudio() {
   }
   for (const [id, a] of audioEls) if (!live.has(id)) { a.pause(); audioEls.delete(id); }
 }
-function pauseAllAudio() { for (const a of audioEls.values()) a.pause(); for (const v of media.values()) if (v.tagName === 'VIDEO') v.pause(); }
+function pauseAllAudio() { for (const a of audioEls.values()) a.pause(); for (const v of media.values()) if (v.fg && v.fg.pause) v.fg.pause(); }
 
 // ---- transport
 function curTime() { if (tab === 'live') return T; const v = $('vid'); return v ? v.currentTime : 0; }
@@ -1924,20 +2134,33 @@ async function duplicateIds(ids, atPlayhead) {
 function drawGroupInspector(box) {
   const items = [...msel].map(id => tl.items.find(x => x.id === id)).filter(Boolean), vids = items.filter(x => x.kind === 'video');
   if (items.length < 2) { msel = new Set(); return drawInspector(); }
-  const secs = items.reduce((a, x) => a + (x.duration || 0), 0);
+  const secs = items.reduce((a, x) => a + (x.duration || 0), 0), pics = items.filter(canFrame);
   const opt = (a) => a.map(([v, t]) => `<option value="${v}">${t}</option>`).join('');
   box.innerHTML = `<h3>${items.length} items selected</h3>
     <div class="mut">${fmt(secs)}s in all${vids.length ? `, ${vids.length} of them video` : ''}. Ctrl+click adds or removes one, Shift+click selects a range, Esc clears.</div>
     <div class="row" style="margin:8px 0"><button data-g="dup" title="Ctrl+D">Duplicate</button><button data-g="copy" title="Ctrl+C, then Ctrl+V pastes at the playhead">Copy</button><button data-g="del" title="Delete">Remove</button></div>
     ${field('Length (s) each', '<input type="number" data-g="len" step="0.5" min="0.2" style="width:80px" placeholder="unchanged">')}
     ${vids.length ? field('Speed (videos)', `<select data-g="spd">${opt([['', 'unchanged'], [0.25, '0.25× slow'], [0.5, '0.5× slow'], [0.75, '0.75×'], [1, '1× normal'], [1.5, '1.5×'], [2, '2× fast'], [3, '3×'], [4, '4× fast']])}</select>`) : ''}
-    ${vids.length ? field('Clip sound (videos)', `<select data-g="snd">${opt([['', 'unchanged'], ['d', 'follow the month setting'], ['1', 'keep'], ['0', 'mute']])}</select>`) : ''}`;
+    ${vids.length ? field('Clip sound (videos)', `<select data-g="snd">${opt([['', 'unchanged'], ['d', 'follow the month setting'], ['1', 'keep'], ['0', 'mute']])}</select>`) : ''}
+    ${pics.length ? `<h3>Framing (${pics.length}) ${i('frame_item')}</h3>
+      ${field('Turn each', '<span class="turns"><button data-g="rotl">⟲ 90°</button><button data-g="rotr">⟳ 90°</button></span>')}
+      ${field('Zoom % each', '<input type="number" data-g="zoom" step="5" min="25" max="800" style="width:80px" placeholder="unchanged">')}
+      ${field('Behind them', `<select data-g="bg">${opt([['', 'unchanged'], ['d', 'month default'], ['black', 'black'], ['blur', 'blurred picture']])}</select>`)}
+      <div class="turns"><button data-g="fill">Fill the screen</button><button data-g="reset">Reset framing</button></div>` : ''}`;
   const ids = items.map(x => x.id), each = (list, fn) => { list.forEach(fn); saveSoon(); };
   box.querySelector('[data-g="dup"]').onclick = () => duplicateIds(ids, false);
   box.querySelector('[data-g="copy"]').onclick = () => { clipboard = { month: cur, ids }; toast(`Copied ${ids.length} — Ctrl+V pastes at the playhead`, 'info'); };
   box.querySelector('[data-g="del"]').onclick = () => deleteSelected();
   box.querySelector('[data-g="len"]').onchange = (e) => { const v = parseFloat(e.target.value); if (v >= 0.2) each(items, x => { x.duration_override = Math.min(v, 3600); }); else if (e.target.value !== '') toast('A length must be at least 0.2 seconds.', 'info'); };
   const sp = box.querySelector('[data-g="spd"]'); if (sp) sp.onchange = () => { if (sp.value !== '') each(vids, x => { x.speed = +sp.value; }); };
+  if (pics.length) {
+    const g = (k) => box.querySelector(`[data-g="${k}"]`);
+    g('rotl').onclick = () => rotateItems(pics, -90); g('rotr').onclick = () => rotateItems(pics, 90);
+    g('zoom').onchange = (e) => { const v = parseFloat(e.target.value); if (!Number.isNaN(v)) each(pics, x => { x.zoom = clamp(v / 100, .25, 8); }); };
+    g('bg').onchange = (e) => { if (e.target.value !== '') each(pics, x => { x.background = e.target.value === 'd' ? null : e.target.value; }); };
+    g('fill').onclick = () => fillScreen(pics);
+    g('reset').onclick = () => each(pics, x => Object.assign(x, FRAME0));
+  }
   const sn = box.querySelector('[data-g="snd"]'); if (sn) sn.onchange = () => { if (sn.value !== '') each(vids, x => { x.keep_audio = sn.value === 'd' ? null : sn.value === '1'; }); };
 }
 
@@ -2099,9 +2322,11 @@ function drawInspector() {
       <button data-dupit title="Ctrl+D">Duplicate</button>
       <button data-capitem>Add a caption over this item</button>
       ${it.kind === 'video' ? field('Speed', `<input type="number" data-spd step="0.25" min="0.25" max="4" style="width:70px" value="${it.speed ?? 1}">×`) : ''}
+      ${canFrame(it) ? framingHtml(it) : ''}
       <div class="mut">Length, fades, transition and sound for this item are on its card in the storyboard. Backspace / Delete ${it.kind === 'card' ? 'removes the card' : 'drops it from the video (restore it from Dropped)'}; Ctrl+Z undoes.</div>`;
     const t = box.querySelector('[data-trim]'); if (t) t.onclick = () => openTrim(it);
     box.querySelector('[data-dupit]').onclick = () => duplicateIds([it.id], false);
+    if (canFrame(it)) bindFraming(box, it);
     const spd = box.querySelector('[data-spd]'); if (spd) spd.onchange = () => { it.speed = clamp(parseFloat(spd.value) || 1, .25, 4); spd.value = it.speed; saveSoon(); };
     box.querySelector('[data-capitem]').onclick = () => { const c = { id: uid(), text: 'New caption', start: it.start, end: it.start + it.duration, ...tl.caption_style }; tl.captions.push(c); sel = { type:'cap', id:c.id }; drawInspector(); saveSoon(); };
   }
@@ -2180,6 +2405,7 @@ async function smoke() {
   } catch (e) { log.push('ERR ' + e.message); }
   document.title = 'SMOKE ' + log.join(' | ');
 }
+initStageFraming();
 init();
 </script>
 </body>
