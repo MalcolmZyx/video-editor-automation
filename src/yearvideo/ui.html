@@ -90,7 +90,11 @@
   .card.dropL { box-shadow:inset 5px 0 0 #fff, 0 0 0 1px var(--acc); }
   .card.dropR { box-shadow:inset -5px 0 0 #fff, 0 0 0 1px var(--acc); }
   .card.dragging { opacity:.4; }
-  .card .thumb { user-select:none; }
+  .card .thumb { user-select:none; touch-action:none; }
+  #cardGhost { position:fixed; left:0; top:0; z-index:9999; pointer-events:none; opacity:.85; border-radius:8px; box-shadow:0 6px 20px #000a; }
+  #cardGhost img { display:block; width:120px; border-radius:8px; }
+  #cardGhost span { display:block; padding:8px 14px; border-radius:8px; background:var(--acc); color:#fff; font-weight:600; white-space:nowrap; }
+  body.cardDragging, body.cardDragging * { cursor:grabbing !important; user-select:none !important; }
   #dragGhost { position:fixed; top:-100px; left:0; padding:8px 14px; border-radius:8px; background:var(--acc); color:#fff; font-weight:600; white-space:nowrap; }
   #dock.min { height:44px; }
   #dock.min #player, #dock.min #tlscroll, #dock.min #insp { display:none; }
@@ -698,19 +702,20 @@ async function init() {
     const ids = () => kept().map(x => x.id);
     const o0 = ids();
     const cards = () => [...document.querySelectorAll('#kept .card')];
-    const dt = new DataTransfer();
-    cards()[0].querySelector('.thumb').dispatchEvent(new DragEvent('dragstart', { bubbles:true, dataTransfer: dt }));
-    const tgt = cards()[3], r = tgt.getBoundingClientRect();
-    tgt.dispatchEvent(new DragEvent('dragover', { bubbles:true, cancelable:true, clientX:r.right - 3, clientY:r.top + 20, dataTransfer: dt }));
+    const pe = (el, type, x, y) => el.dispatchEvent(new PointerEvent(type, { bubbles:true, cancelable:true, button:0, pointerId:1, clientX:x, clientY:y }));
+    const press = (card) => { const t = card.querySelector('.thumb'); t.scrollIntoView({ block:'center' }); const q = t.getBoundingClientRect(); pe(t, 'pointerdown', q.left + 20, q.top + 20); pe(t, 'pointermove', q.left + 40, q.top + 40); };
+    const seen = (c) => { c.scrollIntoView({ block:'center' }); const r = c.getBoundingClientRect(), m = document.querySelector('main').getBoundingClientRect(); return [r, (Math.max(r.top, m.top + 70) + Math.min(r.bottom, m.bottom)) / 2]; };
+    press(cards()[0]);
+    const tgt = cards()[3], [r, ry] = seen(tgt);
+    pe(tgt, 'pointermove', r.right - 3, ry);
     log.push('hint:' + tgt.classList.contains('dropR'));
-    tgt.dispatchEvent(new DragEvent('drop', { bubbles:true, cancelable:true, clientX:r.right - 3, clientY:r.top + 20, dataTransfer: dt }));
+    pe(tgt, 'pointerup', r.right - 3, ry);
     await wait(1500);
     const o1 = ids();
     log.push('first->after4th:' + (o1[3] === o0[0] && o1[0] === o0[1]), 'sameCount:' + (o1.length === o0.length));
-    const dt2 = new DataTransfer(); cards()[4].querySelector('.thumb').dispatchEvent(new DragEvent('dragstart', { bubbles:true, dataTransfer: dt2 }));
-    const t2 = cards()[0], r2 = t2.getBoundingClientRect();
-    t2.dispatchEvent(new DragEvent('dragover', { bubbles:true, cancelable:true, clientX:r2.left + 3, clientY:r2.top + 20, dataTransfer: dt2 }));
-    t2.dispatchEvent(new DragEvent('drop', { bubbles:true, cancelable:true, clientX:r2.left + 3, clientY:r2.top + 20, dataTransfer: dt2 }));
+    press(cards()[4]);
+    const t2 = cards()[0], [r2, y2] = seen(t2);
+    pe(t2, 'pointermove', r2.left + 3, y2); pe(t2, 'pointerup', r2.left + 3, y2);
     await wait(1500);
     log.push('5th->front:' + (ids()[0] === o1[4]));
     const h0 = $('dock').getBoundingClientRect().height, g = $('dockGrip'), gr = g.getBoundingClientRect();
@@ -864,9 +869,13 @@ async function init() {
     thumb(ids[1]).dispatchEvent(new MouseEvent('click', { bubbles: true }));
     thumb(ids[3]).dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
     log.push('selected:' + msel.size);
-    const drag = (from, to, right) => { const dt = new DataTransfer(); thumb(from).dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
-      const moving = document.querySelectorAll('#kept .card.dragging').length, c = card(to), r = c.getBoundingClientRect(), o = { bubbles: true, cancelable: true, dataTransfer: dt, clientX: r.left + r.width * (right ? .8 : .2), clientY: r.top + 20 };
-      c.dispatchEvent(new DragEvent('dragover', o)); c.dispatchEvent(new DragEvent('drop', o)); return moving; };
+    const pe = (el, type, x, y) => el.dispatchEvent(new PointerEvent(type, { bubbles:true, cancelable:true, button:0, pointerId:1, clientX:x, clientY:y }));
+    const press = (id) => { thumb(id).scrollIntoView({ block:'center' }); const q = thumb(id).getBoundingClientRect(); pe(thumb(id), 'pointerdown', q.left + 20, q.top + 20); pe(thumb(id), 'pointermove', q.left + 40, q.top + 40); };
+    const drag = (from, to, right) => { press(from);
+      const moving = document.querySelectorAll('#kept .card.dragging').length, c = card(to); c.scrollIntoView({ block:'center' });
+      const r = c.getBoundingClientRect(), m = document.querySelector('main').getBoundingClientRect();
+      const x = r.left + r.width * (right ? .8 : .2), y = (Math.max(r.top, m.top + 70) + Math.min(r.bottom, m.bottom)) / 2;
+      pe(c, 'pointermove', x, y); pe(c, 'pointerup', x, y); return moving; };
     const last = ids[n - 1];
     log.push('dragging:' + drag(ids[2], last, true)); await wait(1500);
     let now = kept().map(x => x.id);
@@ -878,10 +887,13 @@ async function init() {
     log.push('undo:' + (kept().map(x => x.id).slice(-3).join() === ids.slice(1, 4).join()));
     // scrolling: hold a drag near the bottom edge, then near the top
     main.scrollTop = 0; const r = main.getBoundingClientRect();
-    const hover = async (y) => { for (let k = 0; k < 12; k++) { main.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer(), clientX: 300, clientY: y })); await wait(60); } };
+    const order0 = kept().map(x => x.id).join();
+    press(ids[0]); main.scrollTop = 0;
+    const hover = async (y) => { pe(document.body, 'pointermove', 300, y); await wait(720); };   // held still: it keeps scrolling
     await hover(r.bottom - 8); const down = main.scrollTop; await hover(r.top + 8); const up = main.scrollTop;
     log.push('scrollDown:' + Math.round(down), 'scrollUp:' + Math.round(up));
-    await wait(600); const rest = main.scrollTop; await wait(500); log.push('stops:' + (main.scrollTop === rest));
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await wait(600); const rest = main.scrollTop; await wait(500); log.push('stops:' + (main.scrollTop === rest), 'escKeeps:' + (kept().map(x => x.id).join() === order0), 'ghostGone:' + !$('cardGhost'));
     document.title = 'DRAG2 ' + log.join(' | ');
   }
   if (location.hash === '#frame' || location.hash === '#framedemo') {   // rotate / zoom / move / mirror / blurred backdrop
@@ -1282,7 +1294,7 @@ function card(it, idx) {
     const f = el.dataset.f, iid = it.id;
     const live = () => tl.items.find(x => x.id === iid);   // the card may outlive a reload of tl, so look the item up when the event happens
     const num = () => el.value === '' ? null : parseFloat(el.value);
-    if (f === 'sel') { el.onclick = (ev) => (ev.ctrlKey || ev.metaKey || ev.shiftKey) ? pickItem(it.id, ev) : selectItem(it.id, true); return; }
+    if (f === 'sel') { el.onclick = (ev) => { if (performance.now() - cardDragEnd < 300) return; (ev.ctrlKey || ev.metaKey || ev.shiftKey) ? pickItem(it.id, ev) : selectItem(it.id, true); }; return; }
     el.onclick = async () => {
       if (el.tagName !== 'BUTTON') return;
       const it = live(); if (!it) return; const idx = tl.items.indexOf(it);
@@ -1318,18 +1330,10 @@ function card(it, idx) {
   const th = d.querySelector('.thumb');
   if (canFrame(it) && th) th.style.transform = thumbTurn(it);
   if (it.keep && th) {                       // drag the picture to reorder (the arrows still work)
-    th.draggable = true; th.title = "Drag to move it anywhere (hold near the top or bottom to scroll). Ctrl/Shift+click selects several to move together.";
-    th.ondragstart = (e) => {
-      // dragging one of several selected pictures takes them all, in their current order
-      const ids = msel.size > 1 && msel.has(it.id) ? kept().filter(x => msel.has(x.id)).map(x => x.id) : [it.id];
-      e.dataTransfer.setData('text/plain', JSON.stringify({ month: cur, ids })); e.dataTransfer.effectAllowed = 'move';
-      if (ids.length > 1) {
-        const g = document.createElement('div'); g.id = 'dragGhost'; g.textContent = `Moving ${ids.length} items`; document.body.appendChild(g);
-        e.dataTransfer.setDragImage(g, 12, 12); setTimeout(() => g.remove(), 0);
-      } else e.dataTransfer.setDragImage(d, 20, 20);
-      document.querySelectorAll('#kept .card').forEach(c => c.classList.toggle('dragging', ids.includes(c.dataset.id)));
-    };
-    th.ondragend = () => document.querySelectorAll('.card.dragging,.card.dropL,.card.dropR').forEach(c => c.classList.remove('dragging', 'dropL', 'dropR'));
+    // moved with plain mouse tracking, not the browser's drag-and-drop (which on Windows goes through the system and can stop working)
+    th.draggable = false; th.ondragstart = (e) => e.preventDefault();
+    th.title = "Drag to move it anywhere (hold near the top or bottom to scroll, Esc cancels). Ctrl/Shift+click selects several to move together.";
+    th.onpointerdown = (e) => cardDrag(e, it.id, d);
   }
   return d;
 }
@@ -1435,6 +1439,54 @@ function wireStoryboardDrop() {
     if (d.month === cur && d.ids.every(id => tl.items.some(x => x.id === id && x.keep))) return moveItems(d.ids, to.id, t.right);
     addMedia(d.month, d.ids, t.right ? to.start + to.duration : to.start);
   };
+}
+// Drag storyboard cards: press on a picture and move; drop it on the left or right half of another card.
+let cardDragEnd = 0;
+function cardDrag(e, id, d) {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  const x0 = e.clientX, y0 = e.clientY, box = $('kept');
+  let ids = null, ghost = null, last = e, tick = null;
+  const clear = () => box.querySelectorAll('.dropL,.dropR').forEach(c => c.classList.remove('dropL', 'dropR'));
+  const at = (ev) => {
+    const el = document.elementFromPoint(ev.clientX, ev.clientY), c = el && el.closest('.card');
+    if (!c || !box.contains(c)) return null;
+    const r = c.getBoundingClientRect(); return { c, right: ev.clientX > r.left + r.width / 2 };
+  };
+  let roamed = false;   // scroll at the edges only once the card has really been moved (not just picked up near one)
+  const edge = (ev) => { if (Math.abs(ev.clientY - y0) > 40) roamed = true; if (roamed) dragAutoScroll(ev); };
+  const hint = (ev) => { clear(); const t = at(ev); if (t && !ids.includes(t.c.dataset.id)) t.c.classList.add(t.right ? 'dropR' : 'dropL'); };
+  const move = (ev) => {
+    last = ev;
+    if (!ids) {
+      if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 6) return;
+      ids = msel.size > 1 && msel.has(id) ? kept().filter(x => msel.has(x.id)).map(x => x.id) : [id];
+      dragging = true; document.body.classList.add('cardDragging');
+      ghost = document.createElement('div'); ghost.id = 'cardGhost';
+      const pic = d.querySelector('img.thumb');
+      if (ids.length > 1 || !pic) ghost.innerHTML = `<span>${ids.length > 1 ? `Moving ${ids.length} items` : 'Moving 1 item'}</span>`;
+      else { const im = document.createElement('img'); im.src = pic.src; im.style.transform = pic.style.transform; ghost.appendChild(im); }
+      document.body.appendChild(ghost);
+      box.querySelectorAll('.card').forEach(c => c.classList.toggle('dragging', ids.includes(c.dataset.id)));
+      tick = setInterval(() => { edge(last); hint(last); }, 50);   // keeps scrolling while the mouse is held still at an edge
+    }
+    ghost.style.transform = `translate(${ev.clientX + 14}px, ${ev.clientY + 14}px)`;
+    hint(ev); edge(ev);
+  };
+  const end = (ev, cancel) => {
+    window.removeEventListener('pointermove', move, true); window.removeEventListener('pointerup', up, true);
+    window.removeEventListener('pointercancel', stop, true); window.removeEventListener('keydown', esc, true); window.removeEventListener('blur', stop);
+    if (!ids) return;
+    clearInterval(tick); dragging = false; dragScroll.speed = 0; cardDragEnd = performance.now();
+    ghost.remove(); document.body.classList.remove('cardDragging'); clear();
+    box.querySelectorAll('.card.dragging').forEach(c => c.classList.remove('dragging'));
+    const t = cancel ? null : at(ev);
+    if (t) moveItems(ids, t.c.dataset.id, t.right);
+  };
+  const up = (ev) => end(ev, false), stop = (ev) => end(ev, true);
+  const esc = (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); end(ev, true); } };
+  window.addEventListener('pointermove', move, true); window.addEventListener('pointerup', up, true);
+  window.addEventListener('pointercancel', stop, true); window.addEventListener('keydown', esc, true); window.addEventListener('blur', stop);
 }
 // Put the items `ids` (keeping their order among themselves) right before or after the item they were dropped on
 function moveItems(ids, targetId, after) {
