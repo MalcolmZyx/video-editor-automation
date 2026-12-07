@@ -1438,7 +1438,10 @@ function wireStoryboardDrop() {
 }
 // Put the items `ids` (keeping their order among themselves) right before or after the item they were dropped on
 function moveItems(ids, targetId, after) {
-  if (ids.includes(targetId)) return;                      // dropped onto the selection itself: nothing to do
+  if (ids.includes(targetId)) {                            // dropped onto the selection itself: nothing to do
+    if (ids.length > 1) toast(`You are moving all ${ids.length} selected items, and they were dropped onto one of them. Drop them on a picture that is not selected, or click one picture first to move just that one.`);
+    return;
+  }
   const moving = tl.items.filter(x => ids.includes(x.id)), rest = tl.items.filter(x => !ids.includes(x.id));
   const at = rest.findIndex(x => x.id === targetId) + (after ? 1 : 0);
   const next = [...rest.slice(0, at), ...moving, ...rest.slice(at)];
@@ -1805,6 +1808,24 @@ function renderCaptions() {
   }
   for (const [id, el] of capEls) if (!ids.has(id)) { el.remove(); capEls.delete(id); }
 }
+// Hold a pointer drag on `el`. It always ends, even if the button comes up somewhere the element never hears about
+// (the element was redrawn mid-drag, the browser cancelled it, the window lost focus): otherwise `dragging` stays on
+// and saving waits for ever.
+let dragFinish = null;
+function holdDrag(el, e, finish) {
+  if (dragFinish) dragFinish();
+  let done = false;
+  const end = () => {
+    if (done) return; done = true; dragFinish = null; dragging = false;
+    el.onpointermove = el.onpointerup = el.onpointercancel = el.onlostpointercapture = null;
+    finish();
+  };
+  dragFinish = end; dragging = true;
+  try { el.setPointerCapture(e.pointerId); } catch (_) { /* synthetic events in tests */ }
+  el.onpointerup = el.onpointercancel = el.onlostpointercapture = end;
+}
+for (const t of ['pointerup', 'pointercancel']) window.addEventListener(t, () => setTimeout(() => { if (dragFinish) dragFinish(); }, 0), true);
+window.addEventListener('blur', () => { if (dragFinish) dragFinish(); });
 function capPointer(e, id) {
   if (tab !== 'live') return;
   const c = tl.captions.find(x => x.id === id); if (!c) return;
@@ -1813,7 +1834,7 @@ function capPointer(e, id) {
   const stage = $('stage').getBoundingClientRect(), el = capEls.get(id), mode = e.target.classList.contains('rot') ? 'rot' : e.target.classList.contains('siz') ? 'siz' : 'move';
   const r0 = el.getBoundingClientRect(), cx = r0.left + r0.width / 2, cy = r0.top + r0.height / 2;
   const x0 = e.clientX, y0 = e.clientY, cx0 = c.x, cy0 = c.y, size0 = c.size, d0 = Math.hypot(e.clientX - cx, e.clientY - cy) || 1;
-  dragging = true; el.setPointerCapture(e.pointerId);
+  holdDrag(el, e, () => saveSoon());
   el.onpointermove = (ev) => {
     if (mode === 'move') { c.x = clamp(cx0 + (ev.clientX - x0) / stage.width, -.1, 1.1); c.y = clamp(cy0 + (ev.clientY - y0) / stage.height, -.1, 1.1); }
     else if (mode === 'rot') { let ang = Math.atan2(ev.clientY - cy, ev.clientX - cx) * 180 / Math.PI + 90; if (ang > 180) ang -= 360; c.rotation = ev.shiftKey ? Math.round(ang / 15) * 15 : Math.round(ang * 10) / 10; }
@@ -1821,7 +1842,6 @@ function capPointer(e, id) {
     c.x = Math.round(c.x * 1000) / 1000; c.y = Math.round(c.y * 1000) / 1000; c.size = Math.round(c.size * 10) / 10;
     renderCaptions(); fillCapFields(c);
   };
-  el.onpointerup = () => { el.onpointermove = el.onpointerup = null; dragging = false; saveSoon(); };
 }
 
 // ---- live audio (music clips + kept clip sounds)
@@ -2007,7 +2027,7 @@ function tlDrag(e, el, kind) {
   const ref = kind === 'cap' ? obj : musicClipRef(id); if (!ref) return;
   const mode = e.target.dataset.h || 'm', x0 = e.clientX, p = pps();
   const snap = { s:ref.start, e: kind === 'cap' ? ref.end : ref.start + ref.src_out - ref.src_in, i: ref.src_in, o: ref.src_out };
-  dragging = true; el.setPointerCapture(e.pointerId);
+  holdDrag(el, e, () => { hideSnap(); document.querySelectorAll('#tl .lane.drop').forEach(l => l.classList.remove('drop')); saveSoon(); });
   el.onpointermove = (ev) => {
     const dt = (ev.clientX - x0) / p;
     if (kind === 'cap') {
@@ -2031,7 +2051,6 @@ function tlDrag(e, el, kind) {
     ref.start = Math.round(ref.start * 100) / 100;
     fillCapFields(ref);
   };
-  el.onpointerup = () => { el.onpointermove = el.onpointerup = null; dragging = false; hideSnap(); document.querySelectorAll('#tl .lane.drop').forEach(l => l.classList.remove('drop')); saveSoon(); };
 }
 // Move a clip (drop it between two others) or drag its edges to change the length; later clips follow.
 function clipDrag(e, el) {
@@ -2045,7 +2064,6 @@ function clipDrag(e, el) {
   const after = [...lane.querySelectorAll('[data-ci],[data-join]')].filter(b => (b.dataset.ci ? K.findIndex(x => x.id === b.dataset.ci) > n0 : parseFloat(b.style.left) > (it.start + it.duration) * p - 1));
   const marker = document.createElement('div'); marker.className = 'ins'; marker.style.display = 'none'; lane.appendChild(marker);
   let moved = false, target = n0, dur = snap.dur, newIn = snap.in;
-  dragging = true; try { el.setPointerCapture(e.pointerId); } catch (_) { /* synthetic events in tests */ }
   el.onpointermove = (ev) => {
     const dx = ev.clientX - x0;
     if (!moved && Math.abs(dx) < 4) return;
@@ -2068,8 +2086,8 @@ function clipDrag(e, el) {
     el.style.width = Math.max(dur * p - 2, 3) + 'px';
     after.forEach(b => { b.style.transform = `translateX(${(dur - snap.dur) * p}px)`; });
   };
-  el.onpointerup = () => {
-    el.onpointermove = el.onpointerup = null; dragging = false; marker.remove();
+  holdDrag(el, e, () => {
+    marker.remove();
     if (!moved) { if (mods.ctrlKey || mods.shiftKey) pickItem(id, mods); else selectItem(id, false, true); return; }
     if (mode === 'm') {
       if (target === n0) { drawTimeline(); return; }
@@ -2080,7 +2098,7 @@ function clipDrag(e, el) {
       if (mode === 'l') { it.src_in = Math.round(newIn * 100) / 100; it.src_in_auto = false; }
     }
     sel = { type:'item', id }; saveSoon();
-  };
+  });
 }
 async function splitHere() {
   if (tab !== 'live') return toast('Switch to the live preview to split at the playhead');
