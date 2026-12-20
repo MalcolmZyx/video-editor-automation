@@ -1977,10 +1977,17 @@ async function startRender(preview) {
   $('rstatus').textContent = 'rendering…';
   pollStatus();
 }
+function renderLabel(st) {
+  if (st.progress == null) return 'rendering…';
+  const m = (n) => n >= 90 ? `${Math.round(n / 60)} min` : `${n} s`;
+  return `rendering ${Math.round(st.progress * 100)}%` + (st.eta != null ? ` · about ${m(st.eta)} left` : ' · estimating…');
+}
 async function pollStatus(quiet) {
   stat = await api('/api/render_status');
   const r = $('rstatus');
-  r.textContent = stat.status === 'error' ? 'error' : stat.status === 'running' ? 'rendering…' : stat.status;
+  r.textContent = stat.status === 'error' ? 'error' : stat.status === 'running' ? renderLabel(stat) : stat.status;
+  r.style.background = stat.status === 'running' && stat.progress != null
+    ? `linear-gradient(90deg, #2d6cdf88 ${Math.round(stat.progress * 100)}%, #8883 ${Math.round(stat.progress * 100)}%)` : '';
   if (stat.status === 'error') toast('Render failed: ' + stat.error);
   if (pollStatus.prev === 'running' && stat.status === 'done') toast(`${cur}: ${stat.preview ? 'preview' : 'final'} render finished`, true);
   pollStatus.prev = stat.status;

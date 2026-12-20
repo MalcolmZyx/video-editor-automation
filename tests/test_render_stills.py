@@ -30,3 +30,18 @@ def test_stuck_ffmpeg_is_stopped_and_names_the_file():
     ff = render.find_tool("ffmpeg")
     with pytest.raises(RuntimeError, match="stuck.*testsrc"):
         render._run([ff, "-v", "error", "-re", "-f", "lavfi", "-i", "testsrc", "-f", "null", "-"], limit=1)
+
+
+def test_render_reports_progress_and_ends_with_the_picture(tmp_path):
+    """No captions means the picture is copied, not re-encoded: the padded sound must not run on forever."""
+    cfg = load_config()
+    cfg["output"] = {"resolution": [320, 180], "fps": 10}
+    cfg["title"] = {"enabled": False, "seconds": 2}
+    for i in range(3):
+        Image.new("RGB", (400, 300), (40 * i, 90, 200)).save(tmp_path / f"p{i}.jpg")
+    tl = replan(build_timeline(tmp_path, cfg))
+    tl["captions"] = []
+    seen: list[float] = []
+    out = render_month(tl, tmp_path, tmp_path / "out" / "month.mp4", encoder="libx264", progress=seen.append)
+    assert abs(duration(out) - tl["total"]) < 0.3
+    assert seen[0] == 0 and seen == sorted(seen) and 0.5 < seen[-1] <= 1

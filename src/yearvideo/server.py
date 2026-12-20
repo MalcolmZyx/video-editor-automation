@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
@@ -414,7 +415,16 @@ class Review:
                 with RENDER_LOCK:
                     tl = self.timeline()
                     name = "month_preview.mp4" if preview else "month.mp4"
-                    render_month(tl, self.dir, self.dir / name, preview=preview)
+                    started = time.monotonic()
+
+                    def progress(f: float) -> None:
+                        spent = time.monotonic() - started
+                        self.render_state = {
+                            "status": "running", "error": None, "preview": preview, "progress": round(f, 4),
+                            "eta": round(spent * (1 - f) / f) if f >= 0.03 else None, "elapsed": round(spent),
+                        }  # fmt: skip
+
+                    render_month(tl, self.dir, self.dir / name, preview=preview, progress=progress)
                 self.render_state = {"status": "done", "error": None, "preview": preview}
             except Exception as e:  # noqa: BLE001 - surfaced in the UI
                 self.render_state = {"status": "error", "error": str(e), "preview": preview}

@@ -9,8 +9,12 @@ as overlays and the music (all song layers, plus any kept clip sound) is mixed i
 from __future__ import annotations
 
 import math
+import os
 import subprocess
 import tempfile
+import threading
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
 
@@ -36,6 +40,7 @@ MIN_BODY = 0.1  # every item keeps at least this much un-blended screen time
 PREVIEW_SIZE = (640, 360)
 # one item or blend takes seconds; far past this, ffmpeg is stuck rather than slow
 PIECE_LIMIT, PIECE_LIMIT_PER_SECOND = 300, 30
+WORKERS = max(2, min(6, (os.cpu_count() or 4) // 3))  # pieces made at the same time
 
 
 def _run(cmd: list[str], limit: float | None = None) -> None:
@@ -224,9 +229,24 @@ def caption_graph(
     return inputs, ";".join(parts), True
 
 
+def _run_final(cmd: list[str], total: float, report: Callable[[float], None]) -> None:
+    """Run the last ffmpeg pass, reporting how far through `total` seconds of video it is."""
+    proc = subprocess.Popen([*cmd[:1], "-progress", "pipe:1", "-nostats", *cmd[1:]],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)  # fmt: skip
+    errors: list[str] = []
+    threading.Thread(target=lambda: errors.append(proc.stderr.read()), daemon=True).start()
+    for line in proc.stdout:
+        if line.startswith("out_time_us=") and line[12:].strip().lstrip("-").isdigit():
+            report(min(1.0, max(0, int(line[12:])) / 1e6 / max(total, 0.1)))
+    if proc.wait() != 0:
+        raise RuntimeError((errors[0] if errors else "")[-1500:] or "ffmpeg failed")
+
+
 def render_month(
-    tl: dict, month_dir: Path, out: Path, encoder: str | None = None, preview: bool = False
+    tl: dict, month_dir: Path, out: Path, encoder: str | None = None, preview: bool = False,
+    progress: Callable[[float], None] | None = None,
 ) -> Path:
+    """`progress` is called with the fraction (0..1) of the whole job that is finished."""
     ff = find_tool("ffmpeg")
     w, h = PREVIEW_SIZE if preview else tl["output"]["resolution"]
     fps = min(tl["output"]["fps"], 24) if preview else tl["output"]["fps"]
@@ -311,6 +331,7 @@ def render_month(
 
         spare = 0.5  # read a little more than needed; -frames:v takes exactly the right number
         clips: list[Path] = []
+        jobs: list[tuple[list[str], float, int]] = []  # (command, time limit, frames it makes)
         for n, it in enumerate(items):
             t_in, a_in = (trans[n - 1][1], trans[n - 1][2]) if n > 0 else (0.0, 0.5)
             t_out, a_out = (trans[n][1], trans[n][2]) if n < count - 1 else (0.0, 0.5)
@@ -329,8 +350,8 @@ def render_month(
                 if f_out:
                     vf += f",fade=t=out:st={length - f_out:.3f}:d={f_out:.3f}:color={color}"
                 clip = work / f"clip_{n:04d}.mp4"
-                _run([ff, "-y", "-v", "error", *inp, "-vf", vf, "-an", "-frames:v", str(count_f), *enc, str(clip)],
-                     limit=PIECE_LIMIT + PIECE_LIMIT_PER_SECOND * length)  # fmt: skip
+                jobs.append(([ff, "-y", "-v", "error", *inp, "-vf", vf, "-an", "-frames:v", str(count_f), *enc, str(clip)],
+                             PIECE_LIMIT + PIECE_LIMIT_PER_SECOND * length, count_f))  # fmt: skip
                 clips.append(clip)
             if n < count - 1 and t_out > 0:  # blend the end of this item into the start of the next
                 typ, secs, a = trans[n]
@@ -345,10 +366,33 @@ def render_month(
                     f"[a][b]xfade=transition={typ}:duration={secs:.3f}:offset=0,format=yuv420p[v]"
                 )
                 tclip = work / f"trans_{n:04d}.mp4"
-                _run([ff, "-y", "-v", "error", *a_in, *b_in, "-filter_complex", graph, "-map", "[v]",
-                      "-an", "-frames:v", str(count_f), *enc, str(tclip)],
-                     limit=PIECE_LIMIT + PIECE_LIMIT_PER_SECOND * secs)  # fmt: skip
+                jobs.append(([ff, "-y", "-v", "error", *a_in, *b_in, "-filter_complex", graph, "-map", "[v]",
+                              "-an", "-frames:v", str(count_f), *enc, str(tclip)],
+                             PIECE_LIMIT + PIECE_LIMIT_PER_SECOND * secs, count_f))  # fmt: skip
                 clips.append(tclip)
+
+        # The pieces don't depend on each other, so make several at once (each ffmpeg is mostly single-core).
+        piece_frames = sum(j[2] for j in jobs) or 1
+        # the last pass re-encodes everything when there are captions, which takes about as long as the pieces
+        last_weight = piece_frames * (0.5 if tl.get("captions") else 0.1)
+        grand = piece_frames + last_weight
+        finished = 0
+        lock = threading.Lock()
+
+        def tell(units: float) -> None:
+            if progress:
+                progress(min(1.0, units / grand))
+
+        def make(job: tuple[list[str], float, int]) -> None:
+            nonlocal finished
+            _run(job[0], limit=job[1])
+            with lock:
+                finished += job[2]
+                tell(finished)
+
+        tell(0)
+        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+            list(pool.map(make, jobs))  # re-raises the first failure
 
         listing = work / "list.txt"
         listing.write_text("".join(f"file '{c.as_posix()}'\n" for c in clips), encoding="utf-8")
@@ -358,13 +402,15 @@ def render_month(
         total = done / fps  # the picture decides how long the video is; sound is padded or trimmed to match
         inputs, agraph, nxt = audio_graph(tl, month_dir, items, video, total)
         cap_inputs, cgraph, has_caps = caption_graph(tl, work, (w, h), fps, total, nxt)
-        graph = ";".join(g for g in (agraph, "[aout]apad[afull]", cgraph) if g)
+        # pad to exactly `total`: an endless apad never lets a stream-copied video finish (it kept writing silence)
+        graph = ";".join(g for g in (agraph, f"[aout]apad=whole_dur={total:.3f}[afull]", cgraph) if g)
         out.parent.mkdir(parents=True, exist_ok=True)
         part = out.with_name(out.stem + ".part" + out.suffix)
         part.unlink(missing_ok=True)
         vmap, vcodec = ("[vout]", enc) if has_caps else ("0:v", ["-c:v", "copy"])
-        _run([ff, "-y", "-v", "error", *inputs, *cap_inputs, "-filter_complex", graph, "-map", vmap,
-              "-map", "[afull]", *vcodec, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-              "-t", f"{total:.3f}", str(part)])  # fmt: skip
+        _run_final([ff, "-y", "-v", "error", *inputs, *cap_inputs, "-filter_complex", graph, "-map", vmap,
+                    "-map", "[afull]", *vcodec, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+                    "-t", f"{total:.3f}", str(part)], total,
+                   lambda f: tell(piece_frames + last_weight * f))  # fmt: skip
         part.replace(out)  # only a finished video ever takes the place of the previous one
     return out
