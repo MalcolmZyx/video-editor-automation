@@ -151,3 +151,17 @@ def test_older_timelines_gain_the_settings_without_changing_the_picture(tmp_path
     tl = replan(tl)
     assert tl["frame"]["background"] == "black"
     assert all(framing(tl, i) is None for i in tl["items"])
+
+
+def test_size_of_a_clip_whose_edges_are_cut_when_played(monkeypatch):
+    """iPhone Live Photo clips carry a crop; planning for the uncut size made ffmpeg refuse the clip."""
+    import json
+    from types import SimpleNamespace
+
+    from yearvideo import ingest
+
+    stream = {"width": 1920, "height": 1440, "side_data_list": [
+        {"crop_top": 66, "crop_bottom": 66, "crop_left": 88, "crop_right": 88}, {"rotation": -90}]}  # fmt: skip
+    out = json.dumps({"streams": [stream], "format": {"duration": "1.6"}})
+    monkeypatch.setattr(ingest.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=out))
+    assert ingest._video_info(ingest.Path("clip.mp4"))[:2] == (1308, 1744)

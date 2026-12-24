@@ -71,13 +71,16 @@ def _photo_info(path: Path) -> tuple[int, int, str | None]:
 def _video_info(path: Path) -> tuple[int, int, float, str | None]:
     out = subprocess.run(
         [find_tool("ffprobe"), "-v", "error", "-select_streams", "v:0", "-show_entries",
-         "stream=width,height:stream_side_data=rotation:format=duration:format_tags=creation_time",
+         "stream=width,height:stream_side_data=rotation,crop_top,crop_bottom,crop_left,crop_right:format=duration:format_tags=creation_time",
          "-of", "json", str(path)],
         check=True, capture_output=True, text=True,
     )  # fmt: skip
     data = json.loads(out.stdout)
     st = data["streams"][0]
     w, h = st["width"], st["height"]
+    for s in st.get("side_data_list", []):  # iPhone Live Photo clips ask for their edges to be cut; ffmpeg does so
+        w -= int(s.get("crop_left", 0)) + int(s.get("crop_right", 0))
+        h -= int(s.get("crop_top", 0)) + int(s.get("crop_bottom", 0))
     rot = next((abs(int(s["rotation"])) for s in st.get("side_data_list", []) if "rotation" in s), 0)
     if rot in (90, 270):
         w, h = h, w
