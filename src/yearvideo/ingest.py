@@ -15,8 +15,8 @@ from PIL import ExifTags, Image
 
 from .cache import FileCache
 
-PHOTO_EXT = {".jpg", ".jpeg", ".png", ".webp", ".heic"}
-VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".avi"}
+PHOTO_EXT = {".jpg", ".jpeg", ".jfif", ".png", ".webp", ".heic", ".heif", ".avif", ".bmp", ".tif", ".tiff", ".gif"}
+VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".avi", ".3gp", ".webm", ".wmv", ".mts", ".m2ts", ".mpg", ".mpeg", ".mxf"}
 
 
 OWN_OUTPUTS = {"month.mp4", "month_preview.mp4", "month.part.mp4", "month_preview.part.mp4", "year.mp4", "year.part.mp4"}

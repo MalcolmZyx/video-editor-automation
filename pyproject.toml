@@ -3,7 +3,7 @@ name = "yearvideo"
 version = "0.1.0"
 description = "Automated yearly recap video builder (free/open-source tools only)"
 requires-python = ">=3.11"
-dependencies = ["pyyaml", "pillow", "imagehash", "numpy"]
+dependencies = ["pyyaml", "pillow", "imagehash", "numpy", "pillow-heif"]
 
 [project.scripts]
 yearvideo = "yearvideo.cli:main"

@@ -72,9 +72,9 @@ def ffcolor(c: str) -> str:
 def _upright(src: Path, work: Path) -> Path:
     """Apply EXIF rotation (phone photos) by writing a rotated copy when needed."""
     with Image.open(src) as im:
-        if im.getexif().get(274, 1) == 1:
-            return src
-        out = work / f"upright_{src.stem}.jpg"
+        if im.getexif().get(274, 1) == 1 and src.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp", ".bmp"}:
+            return src  # ffmpeg reads these as they are; HEIC, AVIF, TIFF, GIF etc. are converted below
+        out = work / f"upright_{src.stem}{src.suffix.lower().replace('.', '_')}.jpg"
         ImageOps.exif_transpose(im).convert("RGB").save(out, quality=95)
         return out
 
