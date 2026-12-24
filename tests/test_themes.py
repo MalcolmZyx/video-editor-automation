@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from test_server_extras import served  # noqa: F401 - fixture
-from yearvideo import themes, vision
+from yearvideo import taste, themes, vision
 from yearvideo.vision import Look, unit
 
 MODELS = vision.model_dir()  # the real one: tests get an empty cache folder of their own
@@ -52,7 +52,7 @@ def test_a_place_on_different_days_is_two_events_but_an_undated_picture_still_jo
 
 
 def test_clothes_decide_when_the_same_person_is_in_both():
-    a, b = PLACES[0], PLACES[1]
+    a, b = PLACES[0].copy(), PLACES[1].copy()
     try:
         PLACES[1] = unit(a + 1.6 * unit(b))  # a place that is only somewhat like the first
         same = [look(0, 0, 0, 0.1), look(0, 0, 0, 0.1), look(1, 0, 0, 0.1), look(1, 0, 0, 0.1)]
@@ -138,9 +138,70 @@ def test_endpoint_only_groups_kept_items_and_ungroups(served, monkeypatch):  # n
     assert len(seen) == len(kept) and all(p.exists() for p in seen)  # a picture of each, clips included
     assert any("theme" in i for i in kept)
     assert "theme" not in next(i for i in out["items"] if i["id"] == drop["id"])
-    assert c.json("/api/themes_status") == {"phase": "", "done": 0, "total": 0}
+    assert c.json("/api/themes_status") == {"phase": "", "done": 0, "total": 0, "learned": 0}
     back = c.post("/api/themes", {"action": "ungroup"})
     assert not any("theme" in i for i in back["items"])
+
+
+def month_of(events, nuisance, size=5, wobble=2.0):
+    """Pictures in final order: events one after another, each picture off along the same few directions."""
+
+    def one(place):
+        v = unit(place + wobble * RNG.normal(size=len(nuisance)) @ nuisance / len(nuisance) ** 0.5).astype("f")
+        return Look(v, v, np.zeros((0, 128), "f"), np.zeros((0, 768), "f"))
+
+    return [one(p) for p in unit(RNG.normal(size=(events, 768))) for _ in range(size)]
+
+
+def test_finished_months_teach_which_differences_do_not_matter():
+    light = unit(RNG.normal(size=(6, 768)))  # e.g. brightness: the same picture-to-picture change everywhere
+    months, new = [month_of(8, light) for _ in range(4)], month_of(8, light)
+    learned = taste.learn(months)
+    usual = [k for m in months for k in m]
+    assert taste.agreement(taste.apply(learned, new), taste.apply(learned, usual)) > taste.agreement(new, usual) + 0.05
+    again = taste.learn(months)  # remembered on disk
+    assert all(np.array_equal(again[p], learned[p]) for p in taste.PARTS)
+    assert len(themes.group_looks(new, [None] * len(new), months, learned=learned)) > 0
+
+
+def test_nothing_is_learned_from_too_little_or_from_a_random_order():
+    light = unit(RNG.normal(size=(6, 768)))
+    months = [month_of(8, light) for _ in range(4)]
+    assert taste.learn(months[:2]) is None  # cannot be checked
+    assert taste.learn([m[:5] for m in months]) is None
+    noise = [month_of(40, light, size=1, wobble=0.0) for _ in range(4)]  # neighbours have nothing in common
+    assert taste.learn(noise) is None
+    assert taste.apply(None, months[0]) is months[0]
+
+
+def test_only_months_with_a_final_video_are_examples_and_never_the_month_itself(tmp_path, monkeypatch):
+    from yearvideo.fakedata import generate_month
+    from yearvideo.server import App
+
+    names = ["01-January", "02-February", "03-March", "04-April", "05-May"]
+    for n in names:
+        generate_month(tmp_path / n, n_photos=4, n_dupes=0, n_videos=0)
+    app = App(tmp_path)
+    for n in names:
+        app.months[n].timeline()
+    for n in names[:3] + names[4:]:
+        (tmp_path / n / "month.mp4").write_bytes(b"x")
+    seen = {}
+
+    def learn(months):
+        seen["sizes"] = [len(m) for m in months]
+
+    asked = []
+    monkeypatch.setattr(taste, "learn", learn)
+    monkeypatch.setattr(vision, "available", lambda: True)
+    monkeypatch.setattr(vision, "ensure_models", lambda: None)
+    monkeypatch.setattr(vision, "looks", lambda p, people=True, progress=None: asked.append((p, people)) or [look(0) for _ in p])
+    may = app.months["05-May"]
+    may.group_themes(True, others=app.other_months(may))
+    kept = [len([i for i in app.months[n].timeline()["items"] if i["keep"]]) for n in names[:3]]
+    assert seen["sizes"] == kept  # January to March; not April (unfinished), not May (the one being grouped)
+    assert asked[0][1] and all("05-May" in str(p) for p in asked[0][0])
+    assert not any("05-May" in str(p) for paths, _ in asked[1:] for p in paths)
 
 
 @pytest.mark.skipif(not (vision.available() and vision.installed()), reason="models not installed")

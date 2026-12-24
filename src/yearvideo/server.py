@@ -23,7 +23,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from PIL import Image, ImageOps
 
-from . import themes, vision
+from . import taste, themes, vision
 from .combine import combine, combined_sources, is_combined, uncombine
 from .fonts import list_fonts, resolve_font
 from .ingest import PHOTO_EXT, VIDEO_EXT, find_tool, is_own_output
@@ -88,7 +88,7 @@ class Review:
         self.proxy_lock = threading.Lock()
         self.warming = False
         self.render_state = {"status": "idle", "error": None, "preview": False}
-        self.group_state = {"phase": "", "done": 0, "total": 0}
+        self.group_state = {"phase": "", "done": 0, "total": 0, "learned": 0}
 
     def timeline(self) -> dict:
         with self.lock:
@@ -374,6 +374,13 @@ class Review:
         pick = [photos[int(n * step)] for n in range(min(len(photos), OTHERS_SAMPLE))]
         return [p for p in self.stills([(r, 0.0) for r in pick]) if p]
 
+    def finished(self) -> list[Path] | None:
+        """The pictures in their final order, if this month's final video has been made; it can be learned from."""
+        if not (self.path.exists() and (self.dir / "month.mp4").exists()):
+            return None
+        items = [it for it in self.timeline()["items"] if it["keep"] and it["kind"] in ("photo", "video")]
+        return [p for p in self.stills([(item_src(it), it.get("src_in") or 0.0) for it in items]) if p]
+
     def real_times(self, items: list[dict]) -> list:
         return [themes.real_time(it, self.dir / item_src(it), it.get("from_month") or self.name) for it in items]
 
@@ -397,8 +404,12 @@ class Review:
             items, stills = [i for i, p in zip(items, stills) if p], [p for p in stills if p]
             if len(items) < 2:
                 raise RuntimeError("Not enough kept photos/clips to group.")
-            samples = [s for s in (r.sample() for r in others) if len(s) > 1]
-            say(phase="look", total=len(stills) + sum(map(len, samples)))
+            finished = {r.name: r.finished() for r in others}
+            if sum(map(bool, finished.values())) < taste.MIN_MONTHS:
+                finished = {}  # nothing to learn from yet: a few photos of each month are enough
+            done_months = [m for m in finished.values() if m]
+            samples = [s for s in (r.sample() for r in others if not finished.get(r.name)) if len(s) > 1]
+            say(phase="look", total=len(stills) + sum(map(len, samples + done_months)))
             before = 0
 
             def look(paths, people):
@@ -409,9 +420,13 @@ class Review:
 
             looks = look(stills, True)
             rest = [look(s, False) for s in samples]
-            say(phase="sort")
+            examples = [look(m, False) for m in done_months]
+            say(phase="learn")
+            learned = taste.learn(examples)
+            rest += [m[:: max(1, len(m) // OTHERS_SAMPLE)][:OTHERS_SAMPLE] for m in examples]
+            say(phase="sort", learned=len(examples) if learned else 0)
             times = self.real_times(items)
-            runs = themes.group_looks(looks, times, rest, strictness)
+            runs = themes.group_looks(looks, times, rest, strictness, learned)
             # read again: the storyboard may have been edited while the pictures were being looked at
             return self.save(themes.arrange(self.timeline(), runs, [it["id"] for it in items], times))
         finally:

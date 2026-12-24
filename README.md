@@ -90,9 +90,14 @@ are probably related, but not surely, are placed side by side without being mark
 strict (default) / loose. Ctrl+Z undoes; **Ungroup (by time)** restores capture order. Only *kept* items are used.
 The models (~225 MB) download once into `~/.yearvideo/models`; results are remembered, so only new pictures take time.
 
-Measured on two months whose events were labelled by hand (505 pictures): the
-number of times an event was still split up afterwards dropped from 83 to 21 and from 85 to 39 compared with the
-earlier look-alike grouping. Expect a few mistakes, mostly places that look the same (two restaurants, open sea).
+**It learns from your finished months.** Once at least three other months have a final video, the order you gave them
+teaches it which differences between pictures do not matter (light, angle, pose). The month being grouped is never part of
+that, neighbours that look nothing alike are skipped, and it is only used if leaving out each finished month in turn shows
+that it helps. What it learned stays in `~/.yearvideo/analysis`, on this computer.
+
+Measured on two months whose events were labelled by hand (505 pictures), as the number of times an event was still split up
+afterwards: 83 and 85 with the earlier look-alike grouping, 22 and 34 without learning, 20 and 25 with it. Expect a few
+mistakes, mostly places that look the same (two restaurants, open sea).
 
 ## Editing on the timeline (like a video editor)
 

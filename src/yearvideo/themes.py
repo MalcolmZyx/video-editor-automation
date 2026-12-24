@@ -11,7 +11,8 @@ beaches. So the decision combines (numbers are in `Look`, see vision.py):
   the day the file was copied). Those are matched on looks alone, which is how a friend's pictures that arrive
   months later still find their event.
 
-The weights were tuned on two hand-sorted months (505 pictures): see README, "Group by event".
+The weights were tuned on two months with labelled events and checked against the final order of eight: see
+README, "Group by event". What finished months teach on top of that is in taste.py.
 """
 
 from __future__ import annotations
@@ -22,10 +23,11 @@ from pathlib import Path
 
 import numpy as np
 
+from . import taste
 from .vision import Look, unit
 
 # how sure to be before two groups are joined (the evidence for it, as added up in `Evidence.between`)
-STRICTNESS = {"very strict": 0.45, "strict": 0.28, "loose": 0.18}
+STRICTNESS = {"very strict": 0.6, "strict": 0.45, "loose": 0.3}
 DEFAULT_STRICTNESS = "strict"
 RELATED = 0.05  # not sure enough to join, but alike enough to put undated pictures next to each other
 NO_OTHERS = 0.75  # without other months to compare with, likeness scores come out this much higher
@@ -162,13 +164,17 @@ def _inner_order(group: list[int], ev: Evidence, times: list[datetime | None]) -
 
 
 def group_looks(
-    looks: list[Look], times: list[datetime | None], others: list[list[Look]] = (), strictness: str = DEFAULT_STRICTNESS
+    looks: list[Look],
+    times: list[datetime | None],
+    others: list[list[Look]] = (),
+    strictness: str = DEFAULT_STRICTNESS,
+    learned: taste.Taste | None = None,
 ) -> list[list[list[int]]]:
     """Runs of groups: [[group, group, ...], ...], every picture in exactly one group (maybe on its own).
 
     A group is one event. Groups in the same run are probably related, and are only kept side by side.
     """
-    ev = Evidence(looks, times, [m for m in others if len(m) > 1])
+    ev = Evidence(taste.apply(learned, looks), times, [taste.apply(learned, m) for m in others if len(m) > 1])
     groups = cluster(ev, STRICTNESS.get(strictness, STRICTNESS[DEFAULT_STRICTNESS]))
     home = {i: n for n, g in enumerate(groups) for i in g}
     runs = cluster(ev, RELATED, groups, undated_only=True)

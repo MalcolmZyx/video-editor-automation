@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import os
 import urllib.request
+import zipfile
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -32,6 +33,8 @@ MODELS = {  # pinned to exact revisions, so results do not change when somebody 
     "sface.onnx": "opencv/face_recognition_sface/resolve/"
     "3d7082438a6e4551e840c9b2bb60b71e8da4b524/face_recognition_sface_2021dec.onnx",
 }
+# what reading a stored result can raise when it is not there yet or was cut short: it is worked out again
+DAMAGED = (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile)
 VERSION = "1"  # part of the cache key: raise it when the numbers below would come out differently
 SIDE = 224  # what the scene models look at
 FACE_SIDE = 640  # what the face finder looks at
@@ -195,15 +198,17 @@ def looks(paths: list[Path], people: bool = True, progress: Callable[[int], None
     store.mkdir(parents=True, exist_ok=True)
     files = [store / f"{_key(p, people)}.npz" for p in paths]
 
-    def read(f: Path) -> Look | None:
-        try:
-            with np.load(f) as z:
-                return Look(*(z[k].astype("f") for k in ("scene", "texture", "faces", "outfits")))
-        except Exception:  # noqa: BLE001 - not there yet, or damaged: worked out again
-            return None
+    def read(p: Path) -> Look | None:
+        for with_people in (True,) if people else (False, True):  # one that knows the people will do as well
+            try:
+                with np.load(store / f"{_key(p, with_people)}.npz") as z:
+                    return Look(*(z[k].astype("f") for k in ("scene", "texture", "faces", "outfits")))
+            except DAMAGED:
+                continue
+        return None
 
     with ThreadPoolExecutor(8) as pool:
-        out = list(pool.map(read, files))
+        out = list(pool.map(read, paths))
     todo = [n for n, look in enumerate(out) if look is None]
     if progress:
         progress(len(paths) - len(todo))
