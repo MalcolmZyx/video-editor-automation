@@ -82,6 +82,11 @@ def _video_info(path: Path) -> tuple[int, int, float, str | None]:
     if rot in (90, 270):
         w, h = h, w
     created = data.get("format", {}).get("tags", {}).get("creation_time")
+    if created:  # videos store UTC, photos local time: make them comparable
+        try:
+            created = datetime.fromisoformat(created).astimezone().replace(tzinfo=None).isoformat()
+        except (ValueError, OverflowError, OSError):
+            created = None
     return w, h, float(data["format"]["duration"]), created
 
 

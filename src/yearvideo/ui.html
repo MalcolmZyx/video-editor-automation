@@ -221,7 +221,7 @@
     <h2><button class="tg" title="Collapse / expand">▾</button><span class="ttl">Storyboard</span> <span class="mut" style="text-transform:none;letter-spacing:0">— the order the photos and clips play in</span>
       <button class="i" data-k="storyboard">i</button>
       <button id="btnAddCard">+ Colour card at end</button><button class="i" data-k="card">i</button>
-      <button id="btnGroup">Group same moments</button> <select id="grpStrict" title="How alike pictures must be to count as the same moment"><option value="very strict">very strict</option><option value="strict" selected>strict</option><option value="loose">loose</option></select><button id="btnUngroup" title="Back to the order they were taken in">Ungroup (by time)</button><button class="i" data-k="themes">i</button></h2>
+      <button id="btnGroup">Group by event</button> <select id="grpStrict" title="How sure it must be that pictures are from the same event"><option value="very strict">very strict</option><option value="strict" selected>strict</option><option value="loose">loose</option></select><button id="btnUngroup" title="Back to the order they were taken in">Ungroup (by time)</button><button class="i" data-k="themes">i</button></h2>
     <div class="body"><div id="themeLegend" class="mut" style="margin:0 0 8px"></div>
     <div id="kept" class="grid"></div></div>
   </section>
@@ -289,7 +289,7 @@ const INFO = {
   live: "Live preview plays your edits instantly as you make them: photos, clips, transitions, fades, cards, captions and music. It is a close approximation (small differences in text spacing are possible). 'Rendered preview' and 'Final' show real video files.",
   settings: "These settings belong to this month only. New months start from config/default.yaml. Your changes are saved automatically and are never overwritten when you rescan.",
   storyboard: "Every kept photo/clip in playing order. Untick 'keep' to leave something out (it moves to Dropped, where you can bring it back). Use ▲▼ to reorder.",
-  themes: "Finds photos/clips that show the SAME MOMENT (for example shots of one event taken by different people at different times) and puts them together. Time stays in charge: a group sits where its earliest photo was taken, and anything that is not very alike another picture stays exactly where it was. 'strict' is the default; 'very strict' only joins near-identical shots, 'loose' joins more. Only kept items are used (dropped duplicates are ignored). 'Ungroup' restores time order; Ctrl+Z also undoes. Runs on this computer; the first time it downloads a ~150 MB model.",
+  themes: "Puts photos/clips of the SAME EVENT together. It compares the place, the clothes people wear (same person, same outfit = same day; another outfit = probably not) and the time, and ignores likeness that your other months share too, such as the same person's selfies. Time comes first: pictures more than 14 hours apart are never joined, and a group sits where its earliest dated picture is. Pictures without a real date (Snapchat, or sent by friends later) are matched on looks alone. Starts from the order you have now, so things it is not sure about mostly stay put; undated pictures that are probably related are placed next to each other without a colour. 'strict' is the default; 'very strict' makes fewer mistakes but leaves more loose, 'loose' the opposite. Only kept items are used. Ctrl+Z undoes; 'Ungroup' goes back to time order. Runs on this computer, nothing is uploaded; the first time it downloads ~225 MB of models and looks at some photos of your other months, which takes a few minutes. After that only new pictures take time.",
   combine: "Edit two or more months as ONE month, for example to flow from one month into the next with the same song. Pick the months and press Combine. The pictures stay in their original folders; the combined month is a new entry in the month list and REPLACES its sources in the year video. After combining, the combined month is the one you edit (edits to the old months no longer count). 'Split back' removes the combined month and brings the originals back, without touching any files.",
   year: "Does the whole job in one go: plans months that have no timeline yet, renders every month whose timeline changed since its last render, then joins all months (a combined month counts once, in place of its sources) into year.mp4 in the year folder. You can keep editing while it runs. Only one render runs at a time; others wait their turn.",
   borrow: "Every photo and clip of every month, one tab per month (each month has its own colour; the badge on a picture says which month it is from). Drag a picture onto the Clips row to put it exactly where you drop it, or double-click it to add it at the playhead, or tick several and press the Add button. Pictures from THIS month that you dropped come back; pictures from another month are MOVED on disk into this month (the other month's plan updates by itself) and get a 'send back' button, and when you untick keep or delete one of them it goes straight back to its own month instead of into Dropped. Faded pictures are already in the timeline.",
@@ -617,9 +617,17 @@ async function init() {
   $('btnFinal').onclick = () => startRender(false);
   const grouper = (action) => async () => {
     const b = $(action === 'group' ? 'btnGroup' : 'btnUngroup'); const old = b.textContent;
-    b.disabled = true; b.textContent = action === 'group' ? 'Grouping… (first time downloads the model)' : '…';
+    const month = cur;
+    const say = { download: 'Downloading models (once)…', prepare: 'Reading pictures…', look: 'Looking at pictures', sort: 'Grouping…' };
+    b.disabled = true; b.textContent = action === 'group' ? say.prepare : '…';
+    const poll = action === 'group' ? setInterval(async () => {
+      try {
+        const s = await (await fetch('/api/themes_status?m=' + encodeURIComponent(month))).json();
+        if (b.disabled && say[s.phase]) b.textContent = say[s.phase] + (s.phase === 'look' && s.total ? ` ${s.done}/${s.total}` : '');
+      } catch (e) { /* only the progress text; the grouping itself reports errors */ }
+    }, 700) : 0;
     try { await act('/api/themes', { action, strictness: $('grpStrict').value }); drawAll(); } catch (e) { /* api() already showed the error */ }
-    b.disabled = false; b.textContent = old;
+    clearInterval(poll); b.disabled = false; b.textContent = old;
   };
   $('btnGroup').onclick = grouper('group'); $('btnUngroup').onclick = grouper('ungroup');
   $('btnSplit').onclick = splitHere;
@@ -1286,7 +1294,7 @@ function card(it, idx) {
     ${it.drop_reason ? `<div class="name bad">${esc(it.drop_reason)}</div>` : ''}
     ${sim >= 0 ? `<div class="name">similar group ${sim + 1}</div>` : ''}
     ${borrowedFrom(it) ? `<div class="row"><span class="name">from <b>${esc(borrowedFrom(it).from)}</b></span><button data-f="back" title="Move the file back to ${esc(borrowedFrom(it).from)}">↩ send back</button></div>` : ''}
-    ${it.theme ? `<div class="name">theme: <b>${esc(it.theme)}</b></div>` : ''}
+    ${it.theme ? `<div class="name">event: <b>${esc(it.theme)}</b></div>` : ''}
     ${it.keep ? `<div class="row"><span><button data-f="up">▲</button> <button data-f="down">▼</button></span>
       <span><button data-f="dup" title="Make a copy right after this (Ctrl+D)">⧉ copy</button> <button data-f="addcard" title="Insert a colour card after this">+ card</button>${it.kind === 'card' ? ' <button data-f="del" title="Remove this card">✕</button>' : ''}</span></div>` : ''}
   </div>`;
@@ -1424,7 +1432,7 @@ function themeLegend() {
   tl.items.forEach(it => { if (it.keep && it.theme) n[it.theme] = [(n[it.theme] || [0])[0] + 1, it.theme_n || 0]; });
   const parts = Object.entries(n).sort((a, b) => a[1][1] - b[1][1]).map(([t, [c, k]]) =>
     `<span class="badge" style="border-left:5px solid hsl(${(k * 67) % 360} 65% 55%)">${esc(t)} · ${c}</span>`);
-  $('themeLegend').innerHTML = parts.length ? 'Themes: ' + parts.join(' ') : '';
+  $('themeLegend').innerHTML = parts.length ? 'Events: ' + parts.join(' ') : '';
 }
 function wireStoryboardDrop() {
   const box = $('kept');

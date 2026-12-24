@@ -16,13 +16,14 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 from PIL import Image, ImageOps
 
-from . import themes
+from . import themes, vision
 from .combine import combine, combined_sources, is_combined, uncombine
 from .fonts import list_fonts, resolve_font
 from .ingest import PHOTO_EXT, VIDEO_EXT, find_tool, is_own_output
@@ -71,6 +72,8 @@ class StaleError(Exception):
     """The browser window is working on an older version of this month than the one on disk."""
 
 
+GROUP_LOCK = threading.Lock()  # looking at pictures uses most of the processor: one month at a time
+OTHERS_SAMPLE = 50  # photos looked at from each other month when grouping
 RENDER_LOCK = threading.Lock()  # only one render at a time (the machine has one encoder); others wait
 
 
@@ -85,6 +88,7 @@ class Review:
         self.proxy_lock = threading.Lock()
         self.warming = False
         self.render_state = {"status": "idle", "error": None, "preview": False}
+        self.group_state = {"phase": "", "done": 0, "total": 0}
 
     def timeline(self) -> dict:
         with self.lock:
@@ -337,24 +341,82 @@ class Review:
             self._write(tl)
             return tl
 
-    def group_themes(self, group: bool, strictness: str = themes.DEFAULT_STRICTNESS) -> dict:
-        """Group the KEPT photos/clips by what they show (duplicates were already dropped), or undo it."""
-        tl = self.timeline()
+    def still(self, rel: str, src_in: float = 0.0) -> Path | None:
+        """A picture of the item big enough to recognise faces and clothes in (photo, or a frame of a clip)."""
+        src = self.safe(rel)
+        if not src or src.suffix.lower() not in VIDEO_EXT:
+            return self.proxy_image(rel)
+        key = hashlib.sha1(f"still{rel}{src.stat().st_mtime_ns}{src_in}".encode()).hexdigest()[:16]
+        out = self.dir / ".thumbs" / f"still_{key}.jpg"
+        if not out.exists():
+            out.parent.mkdir(exist_ok=True)
+            subprocess.run(
+                [find_tool("ffmpeg"), "-y", "-v", "error", "-ss", f"{src_in:.2f}", "-i", str(src), "-frames:v", "1",
+                 "-vf", "scale=1280:1280:force_original_aspect_ratio=decrease", str(out)],
+                check=True,
+            )  # fmt: skip
+        return out if out.exists() else None
+
+    def stills(self, wanted: list[tuple[str, float]]) -> list[Path | None]:
+        def one(w):
+            try:
+                return self.still(*w)
+            except (OSError, ValueError, SyntaxError, subprocess.CalledProcessError):
+                return None  # unreadable: it is simply not grouped
+
+        with ThreadPoolExecutor(6) as pool:
+            return list(pool.map(one, wanted))
+
+    def sample(self) -> list[Path]:
+        """Some photos of this month, spread evenly: what "a different event" looks like to the other months."""
+        photos = [m["id"] for m in self.media_list() if m["kind"] == "photo"]
+        step = max(1, len(photos) / OTHERS_SAMPLE)
+        pick = [photos[int(n * step)] for n in range(min(len(photos), OTHERS_SAMPLE))]
+        return [p for p in self.stills([(r, 0.0) for r in pick]) if p]
+
+    def real_times(self, items: list[dict]) -> list:
+        return [themes.real_time(it, self.dir / item_src(it), it.get("from_month") or self.name) for it in items]
+
+    def group_themes(self, group: bool, strictness: str = themes.DEFAULT_STRICTNESS, others: list[Review] = ()) -> dict:
+        """Group the KEPT photos/clips by event (duplicates were already dropped), or undo it."""
         if not group:
-            return self.save(themes.ungroup(tl))
-        if not themes.available():
-            raise RuntimeError('Theme grouping needs: pip install -e ".[themes]"')
-        ids, entries = [], []
-        for it in tl["items"]:
-            if it["keep"] and it["kind"] in ("photo", "video"):
-                t = self.thumb(item_src(it), it.get("src_in") or 0.0)
-                if t:
-                    ids.append(it["id"])
-                    entries.append((t, ""))
-        if len(entries) < 2:
-            raise RuntimeError("Not enough kept photos/clips to group.")
-        tl = themes.arrange(self.timeline(), themes.group_items(entries, strictness), ids)
-        return self.save(tl)
+            tl = self.timeline()
+            media = [it for it in tl["items"] if it["kind"] in ("photo", "video")]
+            return self.save(themes.ungroup(tl, dict(zip((it["id"] for it in media), self.real_times(media)))))
+        if not vision.available():
+            raise RuntimeError('Grouping needs: pip install -e ".[themes]"')
+        if not GROUP_LOCK.acquire(blocking=False):
+            raise RuntimeError("Grouping is already running.")
+        try:
+            say = self.group_state.update
+            say(phase="download" if not vision.installed() else "prepare", done=0, total=0)
+            vision.ensure_models()
+            say(phase="prepare")
+            items = [it for it in self.timeline()["items"] if it["keep"] and it["kind"] in ("photo", "video")]
+            stills = self.stills([(item_src(it), it.get("src_in") or 0.0) for it in items])
+            items, stills = [i for i, p in zip(items, stills) if p], [p for p in stills if p]
+            if len(items) < 2:
+                raise RuntimeError("Not enough kept photos/clips to group.")
+            samples = [s for s in (r.sample() for r in others) if len(s) > 1]
+            say(phase="look", total=len(stills) + sum(map(len, samples)))
+            before = 0
+
+            def look(paths, people):
+                nonlocal before
+                found = vision.looks(paths, people, lambda n: say(done=before + n))
+                before += len(paths)
+                return found
+
+            looks = look(stills, True)
+            rest = [look(s, False) for s in samples]
+            say(phase="sort")
+            times = self.real_times(items)
+            runs = themes.group_looks(looks, times, rest, strictness)
+            # read again: the storyboard may have been edited while the pictures were being looked at
+            return self.save(themes.arrange(self.timeline(), runs, [it["id"] for it in items], times))
+        finally:
+            self.group_state.update(phase="", done=0, total=0)
+            GROUP_LOCK.release()
 
     def proxy_image(self, rel: str, width: int = 1280) -> Path | None:
         """A web-sized JPEG of a photo for the live preview (originals can be huge or HEIC)."""
@@ -470,6 +532,16 @@ class App:
             {"name": n, "has_timeline": r.path.exists(), "has_final": (r.dir / "month.mp4").exists(),
              "combined": r.path.exists() and is_combined(r.dir), "hidden_by": replaced.get(n)}
             for n, r in self.months.items()
+        ]  # fmt: skip
+
+    def other_months(self, rv: Review) -> list[Review]:
+        """Months whose pictures are certainly not in this one (a combined month shares its months' pictures)."""
+        if self.single:
+            return []
+        inside = combined_sources(self.root)
+        return [
+            r for n, r in self.months.items()
+            if r is not rv and inside.get(n) != rv.name and not (r.path.exists() and is_combined(r.dir))
         ]  # fmt: skip
 
     def combine(self, names: list[str]) -> str:
@@ -595,6 +667,8 @@ def make_handler(app: App):
                     self._json([{k: v for k, v in f.items() if k != "path"} for f in list_fonts()])
                 elif u.path == "/api/render_status":
                     self._json(rv.status())
+                elif u.path == "/api/themes_status":
+                    self._json(rv.group_state)
                 elif u.path == "/api/borrow":  # photos/clips in the OTHER months, to pick from
                     self._json([
                         {"name": n, "items": r.media_list()} for n, r in app.months.items() if r is not rv
@@ -708,7 +782,9 @@ def make_handler(app: App):
                     tl = body["timeline"] if "timeline" in body else rv.timeline()
                     self._json(rv.save(split_item(tl, float(body["at"]))))
                 elif u.path == "/api/themes":
-                    self._json(rv.group_themes(body.get("action") != "ungroup", body.get("strictness") or themes.DEFAULT_STRICTNESS))
+                    self._json(rv.group_themes(
+                        body.get("action") != "ungroup", body.get("strictness") or themes.DEFAULT_STRICTNESS, app.other_months(rv)
+                    ))
                 elif u.path == "/api/render":
                     rv.render(bool(body.get("preview")))
                     self._json(rv.status())

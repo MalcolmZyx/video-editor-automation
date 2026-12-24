@@ -1,219 +1,236 @@
-"""Group photos/clips by what they show (CLIP image embeddings, run locally with ONNX Runtime).
+"""Group photos/clips that belong to the same event, and arrange the storyboard accordingly.
 
-Optional: needs `pip install -e ".[themes]"` (onnxruntime + tokenizers). The model (~150 MB, OpenAI CLIP
-ViT-B/32 as ONNX by Xenova) is downloaded once into the cache folder; nothing is sent anywhere after that.
+Looking alike is not enough: two selfies of the same person months apart look very alike, and so do two
+beaches. So the decision combines (numbers are in `Look`, see vision.py):
+
+* the scene, compared with how much each picture resembles pictures from OTHER months. Those are certainly
+  different events, so a likeness that February shares too counts for nothing;
+* clothes: the same face in the same outfit speaks for the same day, in another outfit against it;
+* time, where it is really known: pictures taken close together belong together sooner, and more than
+  MAX_GAP hours apart never. Many files have no real date (Snapchat and messaging apps strip it, leaving only
+  the day the file was copied). Those are matched on looks alone, which is how a friend's pictures that arrive
+  months later still find their event.
+
+The weights were tuned on two hand-sorted months (505 pictures): see README, "Group by event".
 """
 
 from __future__ import annotations
 
-import hashlib
-import os
-import urllib.request
+import re
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageOps
 
-REPO = "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/"
-FILES = [
-    "onnx/vision_model_quantized.onnx",
-    "onnx/text_model_quantized.onnx",
-    "tokenizer.json",
-]
-MEAN = np.array([0.48145466, 0.4578275, 0.40821073], "f")
-STD = np.array([0.26862954, 0.26130258, 0.27577711], "f")
+from .vision import Look, unit
 
-# what a group can be called; the closest wording to a group's average picture wins
-LABELS = [
-    "food", "a drink", "a selfie", "friends hanging out", "a group photo", "a family", "a pet", "a dog", "a cat",
-    "a car", "a night scene", "a sunset", "a beach", "a mountain", "a forest", "a city street", "a building",
-    "a party", "a concert", "a sports game", "a gym workout", "a video game", "a computer screen",
-    "a phone screenshot", "a meme", "a sign or text", "a document", "a kitchen", "a bedroom", "a living room",
-    "a restaurant", "a shop", "a road trip", "a flight or airport", "a hike", "a campfire", "a birthday",
-    "a holiday decoration", "a costume", "a baby", "a wedding", "a school or office", "a garden or flowers",
-    "the sky", "water", "snow", "art or a painting", "a close-up of an object",
-]  # fmt: skip
-
-# how alike (average cosine similarity) pictures must be to count as the same moment
-STRICTNESS = {"very strict": 0.92, "strict": 0.88, "loose": 0.84}
+# how sure to be before two groups are joined (the evidence for it, as added up in `Evidence.between`)
+STRICTNESS = {"very strict": 0.45, "strict": 0.28, "loose": 0.18}
 DEFAULT_STRICTNESS = "strict"
+RELATED = 0.05  # not sure enough to join, but alike enough to put undated pictures next to each other
+NO_OTHERS = 0.75  # without other months to compare with, likeness scores come out this much higher
+
+MAX_GAP = 14.0  # hours; one event does not span longer than a day out
+NEAR_WEIGHT, NEAR_HOURS = 0.8, 1.5
+SAME_FACE = 0.4  # cosine similarity from which two faces are the same person
+OUTFIT_WEIGHT, OUTFIT_NEUTRAL = 0.8, 0.25  # likeness of clothes above/below neutral speaks for/against
+BEST_SHARE, BEST_WEIGHT = 0.25, 0.3  # an outing has many scenes: its best matching quarter counts extra
+NEVER = -9.0
+
+MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
 
 
-def model_dir() -> Path:
-    base = os.environ.get("YEARVIDEO_CACHE") or str(Path.home() / ".yearvideo")
-    return Path(base) / "models" / "clip"
-
-
-def available() -> bool:
-    try:
-        import onnxruntime  # noqa: F401
-        import tokenizers  # noqa: F401
-    except Exception:  # noqa: BLE001 - missing package or blocked DLL
-        return False
-    return True
-
-
-def ensure_model() -> Path:
-    d = model_dir()
-    for f in FILES:
-        p = d / f
-        if not p.exists():
-            p.parent.mkdir(parents=True, exist_ok=True)
-            tmp = p.with_suffix(p.suffix + ".part")
-            urllib.request.urlretrieve(REPO + f, tmp)
-            tmp.replace(p)
-    return d
-
-
-class Clip:
-    def __init__(self) -> None:
-        import onnxruntime as ort
-        from tokenizers import Tokenizer
-
-        d = ensure_model()
-        opts = ort.SessionOptions()
-        opts.log_severity_level = 3
-        self.vision = ort.InferenceSession(str(d / FILES[0]), opts, providers=["CPUExecutionProvider"])
-        self.text = ort.InferenceSession(str(d / FILES[1]), opts, providers=["CPUExecutionProvider"])
-        self.tok = Tokenizer.from_file(str(d / FILES[2]))
-        self.tok.enable_padding(length=77)
-        self.tok.enable_truncation(77)
-
-    @staticmethod
-    def _prep(path: Path) -> np.ndarray:
-        with Image.open(path) as im:
-            im = ImageOps.exif_transpose(im).convert("RGB")
-            w, h = im.size
-            s = 224 / min(w, h)
-            im = im.resize((max(224, round(w * s)), max(224, round(h * s))), Image.BICUBIC)
-            w, h = im.size
-            left, top = (w - 224) // 2, (h - 224) // 2
-            im = im.crop((left, top, left + 224, top + 224))
-            return ((np.asarray(im, "f") / 255 - MEAN) / STD).transpose(2, 0, 1)
-
-    def images(self, paths: list[Path]) -> np.ndarray:
-        out = []
-        for i in range(0, len(paths), 16):
-            x = np.stack([self._prep(p) for p in paths[i : i + 16]])
-            out.append(self.vision.run(None, {"pixel_values": x})[0])
-        e = np.concatenate(out)
-        return e / np.linalg.norm(e, axis=1, keepdims=True)
-
-    def labels(self, words: list[str]) -> np.ndarray:
-        enc = self.tok.encode_batch(["a photo of " + w for w in words])
-        ids = np.array([e.ids for e in enc], "int64")
-        e = self.text.run(None, {"input_ids": ids})[0]
-        return e / np.linalg.norm(e, axis=1, keepdims=True)
-
-
-def cluster(emb: np.ndarray, min_sim: float) -> list[list[int]]:
-    """Average-linkage grouping on cosine similarity; only groups of 2+ pictures are returned.
-
-    Anything that is not very alike another picture is simply left out (it keeps its place in time).
-    """
-    n = len(emb)
-    groups: list[list[int]] = [[i] for i in range(n)]
-    sums = [emb[i].copy() for i in range(n)]
-
-    def sim(a: int, b: int) -> float:  # average pairwise cosine between two groups
-        return float(sums[a] @ sums[b]) / (len(groups[a]) * len(groups[b]))
-
-    while len(groups) > 1:
-        best, pair = -1.0, (0, 0)
-        for a in range(len(groups)):
-            for b in range(a + 1, len(groups)):
-                s = sim(a, b)
-                if s > best:
-                    best, pair = s, (a, b)
-        if best < min_sim:
-            break
-        a, b = pair
-        groups[a] += groups[b]
-        sums[a] = sums[a] + sums[b]
-        del groups[b], sums[b]
-    return [sorted(g) for g in groups if len(g) > 1]
-
-
-def embed_cached(clip: Clip, entries: list[tuple[Path, str]]) -> np.ndarray:
-    """Embeddings for (image path, extra key) pairs; reuses earlier results stored next to the model."""
-    cache_file = model_dir().parent / "embeddings.npz"
-    store: dict[str, np.ndarray] = {}
-    if cache_file.exists():
+def real_time(item: dict, path: Path, folder: str = "") -> datetime | None:
+    """When it was really taken (local time), or None if the file only knows when it was copied or exported."""
+    name = path.name
+    months = {MONTHS.index(m) + 1 for m in re.findall("|".join(MONTHS), folder.lower())}
+    taken = None
+    if item.get("taken") and not name.lower().startswith("snapchat"):  # Snapchat stamps the day of the export
+        t = datetime.fromisoformat(item["taken"])
+        if t.tzinfo:
+            t = t.astimezone().replace(tzinfo=None)
+        copied = path.exists() and abs(t.timestamp() - path.stat().st_mtime) < 2
+        # a date in quite another month than the folder's is a copy date too (from before the file was moved)
+        fits = not months or any((t + timedelta(days=d)).month in months for d in (-3, 0, 3))
+        if fits and not copied:
+            taken = t
+    if taken is None and (m := re.search(r"(20\d{6})[_-](\d{6})", name)):
         try:
-            with np.load(cache_file) as z:
-                store = {k: z[k] for k in z.files}
-        except Exception:  # noqa: BLE001 - a damaged cache is just rebuilt
-            store = {}
-    keys = []
-    for p, extra in entries:
-        st = p.stat()
-        keys.append(hashlib.sha1(f"{p}|{st.st_mtime_ns}|{st.st_size}|{extra}".encode()).hexdigest())
-    todo = [i for i, k in enumerate(keys) if k not in store]
-    if todo:
-        new = clip.images([entries[i][0] for i in todo])
-        for i, v in zip(todo, new):
-            store[keys[i]] = v
-        cache_file.parent.mkdir(parents=True, exist_ok=True)
-        np.savez(cache_file, **store)
-    return np.stack([store[k] for k in keys])
+            t = datetime.strptime(m[1] + m[2], "%Y%m%d%H%M%S")
+        except ValueError:
+            return None
+        if t.month in months:  # otherwise it is the day the picture was sent or saved
+            taken = t
+    return taken
 
 
-def group_items(entries: list[tuple[Path, str]], strictness: str = DEFAULT_STRICTNESS) -> list[dict]:
-    """[{label, members: [index into entries]}] for pictures that look like the same moment."""
-    clip = Clip()
-    emb = embed_cached(clip, entries)
-    groups = cluster(emb, STRICTNESS.get(strictness, STRICTNESS[DEFAULT_STRICTNESS]))
-    lab = clip.labels(LABELS)
-    return [
-        {"label": LABELS[int(np.argmax(lab @ emb[g].mean(0)))].removeprefix("a ").removeprefix("an "), "members": g}
-        for g in groups
-    ]
+def _likeness(looks: list[Look], others: list[list[Look]]) -> np.ndarray:
+    """How alike the scenes are, minus how much both pictures resemble other months anyway."""
+    n = len(looks)
+    total = np.zeros((n, n))
+    for part in ("scene", "texture"):
+        mine = np.array([getattr(k, part) for k in looks])
+        rest = [np.array([getattr(k, part) for k in month]) for month in others]
+        mean = (np.concatenate(rest) if rest else mine).mean(0)
+        mine = unit(mine - mean)
+        usual = np.zeros(n)
+        if rest:
+            per_month = np.sort([np.sort(mine @ unit(r - mean).T, axis=1)[:, -2:].mean(1) for r in rest], axis=0)
+            # leave out the closest month: a trip or party can continue across the end of a month
+            usual = (per_month[:-1] if len(rest) > 1 else per_month).mean(0)
+        total += mine @ mine.T - (usual[:, None] + usual[None]) / 2
+    return total if others else total - NO_OTHERS
 
 
-def _slots(tl: dict) -> list[int]:
-    """Positions of the kept photos/clips; colour cards and dropped items keep their places."""
-    return [n for n, it in enumerate(tl["items"]) if it["keep"] and it["kind"] in ("photo", "video")]
+class Evidence:
+    """For every pair of pictures: likeness, clothes of the people they share, and hours apart."""
+
+    def __init__(self, looks: list[Look], times: list[datetime | None], others: list[list[Look]]):
+        n = len(looks)
+        self.like = _likeness(looks, others)
+        self.outfit, self.shared = np.zeros((n, n)), np.zeros((n, n))
+        who = np.array([i for i, k in enumerate(looks) for _ in k.faces], int)
+        if len(who):
+            faces = np.concatenate([k.faces for k in looks])
+            worn = np.concatenate([k.outfits for k in looks])
+            worn = unit(worn - worn.mean(0))
+            a, b = np.nonzero((faces @ faces.T > SAME_FACE) & (who[:, None] != who[None]))
+            np.add.at(self.outfit, (who[a], who[b]), (worn @ worn.T)[a, b])
+            np.add.at(self.shared, (who[a], who[b]), 1)
+        hours = np.array([t.timestamp() / 3600 if t else np.nan for t in times])
+        self.dated = ~np.isnan(hours)
+        self.hours = np.nan_to_num(np.abs(hours[:, None] - hours[None]), nan=np.inf)
+
+    def between(self, a: list[int], b: list[int]) -> float:
+        """How strongly the evidence says that these two groups are one event."""
+        at = np.ix_(a, b)
+        gap = self.hours[at].min()
+        if np.isfinite(gap) and gap > MAX_GAP:
+            return NEVER
+        like = self.like[at]
+        best = [np.sort(m)[-max(1, int(np.ceil(len(m) * BEST_SHARE))) :].mean() for m in (like.max(1), like.max(0))]
+        score = (1 - BEST_WEIGHT) * like.mean() + BEST_WEIGHT * np.mean(best)
+        if shared := self.shared[at].sum():
+            clothes = self.outfit[at].sum() / shared - OUTFIT_NEUTRAL
+            score += OUTFIT_WEIGHT * clothes * min(1, shared / 2)  # a single face can be a mix-up
+        if np.isfinite(gap):
+            score += NEAR_WEIGHT * np.exp(-gap / NEAR_HOURS)
+        return float(score)
 
 
-def _when(it: dict) -> tuple:
-    return (it.get("taken") is None, it.get("taken") or 0, it["id"])
+def cluster(ev: Evidence, sure: float, start: list[list[int]] | None = None, undated_only: bool = False) -> list[list[int]]:
+    """Join the two groups with the strongest evidence, again and again, until none is `sure` enough.
 
-
-def arrange(tl: dict, groups: list[dict], ids: list[str]) -> dict:
-    """Pull each group together at the spot where its EARLIEST item sits in time.
-
-    Pictures that are not in a group keep their time position. Inside a group items stay in time order.
-    `groups` members index into `ids` (the kept photos/clips).
+    With `undated_only`, at least one of the two must have no known time at all.
     """
-    by_id = {it["id"]: it for it in tl["items"]}
-    grouped: set[str] = set()
-    units = []
-    for n, g in enumerate(groups):
-        members = sorted((by_id[ids[i]] for i in g["members"]), key=_when)
-        for it in members:
-            it["theme"], it["theme_n"] = g["label"], n
-            grouped.add(it["id"])
-        units.append((_when(members[0]), members))
-    for i in ids:
-        if i not in grouped:
-            it = by_id[i]
-            it.pop("theme", None)
-            it.pop("theme_n", None)
-            units.append((_when(it), [it]))
-    units.sort(key=lambda u: u[0])
-    order = [it for _, members in units for it in members]
-    for n, it in zip(_slots(tl), order):
+    groups = dict(enumerate(start or [[i] for i in range(len(ev.like))]))
+    fixed = {k: bool(ev.dated[g].any()) for k, g in groups.items()}
+
+    def score(a: int, b: int) -> float:
+        return NEVER if undated_only and fixed[a] and fixed[b] else ev.between(groups[a], groups[b])
+
+    table = np.full((len(groups), len(groups)), NEVER)
+    for a in groups:
+        for b in range(a):
+            table[a, b] = table[b, a] = score(a, b)
+    while len(groups) > 1:
+        a, b = map(int, np.unravel_index(table.argmax(), table.shape))
+        if table[a, b] < sure:
+            break
+        if fixed[b] and not fixed[a]:
+            a, b = b, a  # what has a date leads
+        groups[a] = groups[a] + groups.pop(b)
+        fixed[a] |= fixed[b]
+        table[b, :] = table[:, b] = NEVER
+        for c in groups:
+            if c != a:
+                table[a, c] = table[c, a] = score(a, c)
+    return list(groups.values())
+
+
+def _inner_order(group: list[int], ev: Evidence, times: list[datetime | None]) -> list[int]:
+    """By time; pictures without one go right after the picture they resemble most."""
+    out = sorted((i for i in group if times[i]), key=lambda i: times[i])
+    left = [i for i in group if not times[i]]
+    if not out:
+        out.append(left.pop(0))
+    while left:
+        table = ev.like[np.ix_(left, out)]
+        i, j = np.unravel_index(table.argmax(), table.shape)
+        out.insert(int(j) + 1, left.pop(int(i)))
+    return out
+
+
+def group_looks(
+    looks: list[Look], times: list[datetime | None], others: list[list[Look]] = (), strictness: str = DEFAULT_STRICTNESS
+) -> list[list[list[int]]]:
+    """Runs of groups: [[group, group, ...], ...], every picture in exactly one group (maybe on its own).
+
+    A group is one event. Groups in the same run are probably related, and are only kept side by side.
+    """
+    ev = Evidence(looks, times, [m for m in others if len(m) > 1])
+    groups = cluster(ev, STRICTNESS.get(strictness, STRICTNESS[DEFAULT_STRICTNESS]))
+    home = {i: n for n, g in enumerate(groups) for i in g}
+    runs = cluster(ev, RELATED, groups, undated_only=True)
+    ordered = [_inner_order(g, ev, times) for g in groups]
+    return [[ordered[n] for n in dict.fromkeys(home[i] for i in run)] for run in runs]
+
+
+def _clear(it: dict) -> None:
+    it.pop("theme", None)
+    it.pop("theme_n", None)
+
+
+def arrange(tl: dict, runs: list[list[list[int]]], ids: list[str], times: list[datetime | None]) -> dict:
+    """Pull each event together, starting from the order the storyboard has now.
+
+    A run goes where its earliest dated picture is (or, without any date, its first picture). Everything else
+    keeps its order, and colour cards and dropped items keep their places. `runs` index into `ids`.
+    """
+    where = {it["id"]: n for n, it in enumerate(tl["items"]) if it["keep"] and it["kind"] in ("photo", "video")}
+    for it in tl["items"]:
+        _clear(it)
+    placed, seen, number = [], {}, 0
+    for run in runs:
+        run = [[i for i in g if ids[i] in where] for g in run]  # something may have been dropped meanwhile
+        members = [i for g in run for i in g]
+        if not members:
+            continue
+        dated = [i for i in members if times[i]]
+        anchor = min(dated, key=lambda i: times[i]) if dated else min(members, key=lambda i: where[ids[i]])
+        placed.append((where[ids[anchor]], run))
+    placed.sort(key=lambda p: p[0])
+    slots = sorted(where[ids[i]] for _, run in placed for g in run for i in g)
+    order = []
+    for _, run in placed:
+        for g in run:
+            items = [tl["items"][where[ids[i]]] for i in g]
+            order += items
+            if len(g) < 2:
+                continue
+            day = next((times[i] for i in g if times[i]), None)
+            name = f"{day:%b} {day.day}" if day else "Event"
+            seen[name] = seen.get(name, 0) + 1
+            label = name if day and seen[name] == 1 else f"{name} #{seen[name]}"
+            for it in items:
+                it["theme"], it["theme_n"] = label, number
+            number += 1
+    for n, it in zip(slots, order, strict=True):
         tl["items"][n] = it
     return tl
 
 
-def ungroup(tl: dict) -> dict:
-    """Back to plain time order, forgetting the themes."""
-    slots = _slots(tl)
-    ordered = sorted((tl["items"][n] for n in slots), key=_when)
-    for n, it in zip(slots, ordered):
+def ungroup(tl: dict, times: dict[str, datetime | None] | None = None) -> dict:
+    """Back to plain time order, forgetting the groups. Pictures without a real date go last."""
+    times = times or {}
+
+    def when(it: dict) -> tuple:
+        t = times.get(it["id"])
+        return (t is None, t or datetime.min, str(it.get("taken") or "~"), it["id"])
+
+    slots = [n for n, it in enumerate(tl["items"]) if it["keep"] and it["kind"] in ("photo", "video")]
+    for n, it in zip(slots, sorted((tl["items"][n] for n in slots), key=when)):
         tl["items"][n] = it
     for it in tl["items"]:
-        it.pop("theme", None)
-        it.pop("theme_n", None)
+        _clear(it)
     return tl

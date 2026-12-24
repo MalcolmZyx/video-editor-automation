@@ -74,14 +74,25 @@ python -m venv .venv; .venv\Scripts\pip install -e ".[dev]"; .venv\Scripts\pytes
 python -m yearvideo.fakedata out\fake --months 3      # fake photos/videos/songs, no real media needed
 ```
 
-## Group by theme (optional)
+## Group by event (optional)
 
-`.venv\Scripts\pip install -e ".[themes]"` adds a small picture-recognition model (OpenAI CLIP via ONNX Runtime, runs
-on your CPU, nothing is uploaded). In the storyboard, **Group same moments** finds photos/clips that show the *same moment* (e.g. one event shot by
-different people at different times) and puts them together. Time stays in charge: a group sits where its earliest
-photo was taken and everything else keeps its time position. Strictness: very strict / strict (default) / loose; **Ungroup (by time)** restores capture order.
-It only looks at items that are still *kept*, so duplicates you dropped are ignored. The model (~150 MB) downloads on
-first use into `~/.yearvideo/models`.
+`.venv\Scripts\pip install -e ".[themes]"` adds local picture recognition (SigLIP 2, DINOv2, YuNet and SFace via ONNX
+Runtime: free, runs on your CPU, nothing is uploaded). In the storyboard, **Group by event** puts photos/clips of the
+same event together, including a friend's pictures that arrived months later. It weighs up:
+
+- **the place**, minus any likeness your *other months* share too, so "a selfie of the same person" or "outdoors" is not enough;
+- **clothes**: the same face in the same outfit counts for the same event, in another outfit against it;
+- **time**, when it is real: close together helps, more than 14 hours apart is never joined. Snapchat exports and files
+  that only know when they were copied count as "date unknown" and are matched on looks alone.
+
+It starts from the current storyboard order. A group sits where its earliest dated picture is; undated pictures that
+are probably related, but not surely, are placed side by side without being marked as a group. Strictness: very strict /
+strict (default) / loose. Ctrl+Z undoes; **Ungroup (by time)** restores capture order. Only *kept* items are used.
+The models (~225 MB) download once into `~/.yearvideo/models`; results are remembered, so only new pictures take time.
+
+Measured on two months whose events were labelled by hand (505 pictures): the
+number of times an event was still split up afterwards dropped from 83 to 21 and from 85 to 39 compared with the
+earlier look-alike grouping. Expect a few mistakes, mostly places that look the same (two restaurants, open sea).
 
 ## Editing on the timeline (like a video editor)
 

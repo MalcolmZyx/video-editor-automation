@@ -10,7 +10,7 @@ yearvideo = "yearvideo.cli:main"
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff"]
-themes = ["onnxruntime", "tokenizers"]  # optional: group photos by what they show
+themes = ["onnxruntime"]  # optional: group photos by event
 
 [build-system]
 requires = ["setuptools>=68"]
