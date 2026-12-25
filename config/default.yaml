@@ -19,6 +19,9 @@ title:
   enabled: false        # optional automatic month-name card at the start of each month
   seconds: 2.5
 
+year:
+  month_titles: true    # animated month name before and into each month of the year video
+
 music:
   mode: fit             # fit | loop_cut | multi_song | shared_song | manual (see the editor's (i) help)
   library: null         # optional folder of songs you can pick from, e.g. "D:/Music/Videos"

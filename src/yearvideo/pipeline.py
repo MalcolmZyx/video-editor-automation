@@ -28,6 +28,7 @@ from .moments import pick_start, score_video
 from .music import analyze_track
 from .planner import Item, Limits, Track, plan_month
 from .titlecard import month_title
+from .tribute import arrange, is_tribute
 
 AUDIO_EXT = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac"}
 DEFAULT_CONFIG = Path(__file__).resolve().parents[2] / "config" / "default.yaml"
@@ -389,6 +390,8 @@ def build_timeline(month_dir: Path, cfg: dict, mode: str | None = None, library:
         ref = song_ref(month_dir, s)
         tl["tracks"].append(_analyse_one(month_dir, ref))
         tl["music"]["playlist"].append(ref)
+    if is_tribute(month_dir.name):
+        arrange(tl, make_caption)
     return replan(tl)
 
 

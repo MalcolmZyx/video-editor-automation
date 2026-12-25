@@ -10,6 +10,7 @@ import pytest
 from yearvideo.cli import main
 from yearvideo.fakedata import generate_month, make_song
 from yearvideo.ingest import find_tool
+from yearvideo.monthtitle import LEAD
 from yearvideo.pipeline import build_timeline, load_config, refresh_timeline, save_timeline
 from yearvideo.server import serve
 from yearvideo.year import build_year, month_folders
@@ -175,7 +176,7 @@ def test_build_year_joins_months(tmp_path, small_cfg):
         r = subprocess.run([find_tool("ffprobe"), "-v", "error", "-show_entries", "format=duration",
                             "-of", "csv=p=0", str(p)], capture_output=True, text=True, check=True)  # fmt: skip
         durs.append(float(r.stdout))
-    assert durs[2] == pytest.approx(durs[0] + durs[1], abs=0.5)
+    assert durs[2] == pytest.approx(durs[0] + durs[1] + 2 * LEAD, abs=0.5)  # each month opens with its title
 
 
 def test_cli_year_command_exists():

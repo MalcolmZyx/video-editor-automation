@@ -152,6 +152,17 @@ files stay in their own folders; **Split back** undoes it. **Build year video** 
 and joins them. A month is re-rendered when its plan, any of its photos/clips or any song it plays is newer than its
 `month.mp4`, so changing a source file of a combined month is picked up too.
 
+## Month titles and a tribute
+
+The year video opens every month with its name and year: they animate in over a blurred view of the month's first
+picture and stay on screen for its first moments. `month.mp4` files are never changed; the titled pieces are kept in
+`.year_parts` so only changed months are made again. Turn titles off with `year: month_titles: false` in
+`config/default.yaml`.
+
+A folder with "tribute" in its name (e.g. `00-Tribute`, which sorts before `01-...`) starts out as a tribute: each photo
+shows for 5 seconds with its name under it, over the song in its `music` folder. Name the photos in order:
+`1 Nana.jpg`, `2 Vivi.jpg`, ... Everything can then be changed in the editor like any month.
+
 ## Safety
 
 Every save is atomic with a `.bak` copy, edits are also kept as a draft in the browser, and a save that fails is
