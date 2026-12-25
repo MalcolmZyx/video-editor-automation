@@ -7,7 +7,15 @@ from PIL import Image, ImageDraw
 
 from test_combine import duration
 from yearvideo.fakedata import generate_month
-from yearvideo.framing import ITEM_DEFAULTS, framing, framing_filter, normal_angle, place
+from yearvideo.framing import (
+    ITEM_DEFAULTS,
+    crop_box,
+    framing,
+    framing_filter,
+    normal_angle,
+    normal_crop,
+    place,
+)
 from yearvideo.ingest import find_tool
 from yearvideo.pipeline import build_timeline, duplicate_items, load_config, replan
 from yearvideo.render import render_month
@@ -81,6 +89,29 @@ def test_zoom_and_move(quads, tmp_path):
     near(im.getpixel((310, 90)), GREEN)
 
 
+def test_crop_makes_the_kept_part_the_whole_picture(quads, tmp_path):
+    im = shot(quads, tmp_path, crop=[0.5, 0.0, 1.0, 0.5])  # only the green quarter: 50x100, fitted to 90x180
+    near(im.getpixel((120, 10)), GREEN)
+    near(im.getpixel((200, 170)), GREEN)
+    near(im.getpixel((100, 90)), BLACK)
+    im = shot(quads, tmp_path, crop=[0.0, 0.25, 1.0, 0.75], rotate=90, flip=True)  # a square with all four colours
+    near(im.getpixel((100, 40)), WHITE)
+    near(im.getpixel((220, 40)), GREEN)
+    near(im.getpixel((220, 140)), RED)
+    near(im.getpixel((40, 90)), BLACK)
+    im = shot(quads, tmp_path, crop=[0.0, 0.0, 0.5, 0.5], background="blur")  # nothing cut off shows in the backdrop
+    r, g, b = im.getpixel((20, 150))
+    assert r > 100 and g < 40 and b < 40
+
+
+def test_bad_crops_are_ignored():
+    for c in (None, "x", [0, 0, 1], [0, 0, 1, "1"], [0, 0, 1, float("nan")], [0.5, 0, 0.5, 1], [0.9, 0, 0.1, 1], [0, 0, 1, 1], [-4, 0, 9, 1]):
+        assert normal_crop(c) is None
+    assert normal_crop((0.1, -1, 0.9, 2)) == [0.1, 0.0, 0.9, 1.0]
+    assert framing({}, {"kind": "photo", "crop": [0, 0, 0.5, 1]})["crop"] == [0, 0, 0.5, 1]
+    assert crop_box([0.97, 0.97, 1.0, 1.0], 3, 3) == (1, 1, 2, 2)  # never empty, never outside
+
+
 def test_straighten_turns_clockwise_without_resizing(quads, tmp_path):
     im = shot(quads, tmp_path, rotate=30)
     near(im.getpixel((10, 10)), BLACK)
@@ -127,8 +158,8 @@ def test_render_month_with_framed_items(tmp_path):
     tl["frame"]["background"] = "blur"
     a, b, c = tl["items"]
     a.update(rotate=90, zoom="junk", flip="yes")
-    b.update(rotate=7.5, zoom=1.8, pos_x=0.2, background="black")
-    c.update(rotate=450, zoom=99, speed=2.0 if c["kind"] == "video" else 1.0)
+    b.update(crop=[0.111, 0.2, 0.777, 0.93], rotate=7.5, zoom=1.8, pos_x=0.2, background="black")
+    c.update(crop=[0.301, 0.101, 0.9, 0.833], push=8, rotate=450, zoom=99, speed=2.0 if c["kind"] == "video" else 1.0)
     tl["transition"] = {"type": "fade", "seconds": 0.5, "align": "center"}
     tl = replan(tl)
     a, b, c = tl["items"]

@@ -174,6 +174,14 @@
   #modal { position:fixed; inset:0; background:#000a; z-index:50; display:none; place-items:center; }
   #modal .box { background:var(--panel); border-radius:10px; padding:14px; width:min(760px, 94vw); display:grid; gap:10px; }
   #modal video { width:100%; max-height:48vh; background:#000; border-radius:6px; }
+  #cropwrap { display:grid; place-items:center; background:#000; border-radius:6px; padding:12px; overflow:hidden; }
+  #croppic { position:relative; line-height:0; touch-action:none; user-select:none; }
+  #modal #croppic img, #modal #croppic video { display:block; width:auto; height:auto; max-width:100%; max-height:60vh; border-radius:0; }
+  #cropbox { position:absolute; box-sizing:border-box; border:2px solid #fff; box-shadow:0 0 0 9999px #000a; cursor:move;
+    background:linear-gradient(#fff5,#fff5) 33.33% 0/1px 100% no-repeat, linear-gradient(#fff5,#fff5) 66.67% 0/1px 100% no-repeat,
+      linear-gradient(#fff5,#fff5) 0 33.33%/100% 1px no-repeat, linear-gradient(#fff5,#fff5) 0 66.67%/100% 1px no-repeat; }
+  #cropbox i { position:absolute; width:22px; height:22px; margin:-11px; box-sizing:border-box; }
+  #cropbox i::after { content:''; position:absolute; inset:6px; background:#fff; border-radius:2px; box-shadow:0 0 3px #000; }
   #range { position:relative; height:30px; background:var(--card); border-radius:6px; }
   #range .sel { position:absolute; top:0; bottom:0; background:var(--acc); opacity:.45; border-radius:4px; }
   #range .ph { position:absolute; top:0; bottom:0; width:2px; background:var(--bad); }
@@ -327,7 +335,7 @@ const INFO = {
   manual_len: "The length of the month in manual music mode. The photos and clips are re-timed to fit this length. Dragging a song in the timeline no longer changes it, so you can slide music around freely. 'Follow the music' sets the length to where your music ends.",
   keep_item: "Untick to leave this out of the video. It stays in the Dropped list so you can restore it.",
   len_item: "How long this shows. Empty = automatic: the editor chooses so the month fits the music (within your Lengths settings). The grey text shows what it is using right now.",
-  frame_item: "Turn, mirror, zoom and move this photo or clip inside the video frame. In the live preview you can also drag the picture to move it, and scroll the mouse wheel over it to zoom (click it first). 'Fill the screen' zooms just far enough to hide any empty edges. Behind it: black, or a blurred copy of the picture.",
+  frame_item: "Crop, turn, mirror, zoom and move this photo or clip inside the video frame. In the live preview you can also drag the picture to move it, and scroll the mouse wheel over it to zoom (click it first). 'Fill the screen' zooms just far enough to hide any empty edges. 'Slow zoom in' moves gently towards the picture while it is on screen (try 5). 'Crop' cuts off the edges: the part you keep is then treated as the whole picture. Your original file is never changed. Behind it: black, or a blurred copy of the picture.",
   frame_bg: "What shows around photos and clips that don't fill the whole screen (for example vertical phone videos): plain black bars, or a blurred, darkened copy of the same picture. Each item can override this in the panel on the right.",
   frame_blur: "How soft the blurred background is. 100% is the normal amount.",
   speed_item: "How fast this clip plays: 0.5 = slow motion, 2 = double speed. A sped-up clip shows the same footage in less time, so it gets shorter; sound follows the speed. Photos and colour cards cannot change speed.",
@@ -934,8 +942,14 @@ async function init() {
     q('[data-fill]').click(); await wait(1300);
     const f = el(P).fg.getBoundingClientRect(), s2 = st.getBoundingClientRect();
     log.push('fill:' + get(P).zoom + '/' + get(P).pos_x, 'covers:' + (f.left <= s2.left + 1 && f.right >= s2.right - 1 && f.top <= s2.top + 1 && f.bottom >= s2.bottom - 1));
+    q('[data-crop]').click(); await wait(800);
+    const cb = $('cropbox'), cr = $('croppic').getBoundingClientRect(), corner = cb.querySelector('[data-h="nw"]'); cb.setPointerCapture = () => {};
+    const pe = (t, on, x, y) => on.dispatchEvent(new PointerEvent(t, { bubbles:true, cancelable:true, button:0, pointerId:1, clientX:x, clientY:y }));
+    pe('pointerdown', corner, cr.left, cr.top); pe('pointermove', cb, cr.left + cr.width * .4, cr.top + cr.height * .2); pe('pointerup', cb, 0, 0);
+    $('cropOk').click(); await wait(1200);
+    log.push('crop:' + get(P).crop, 'clip:' + el(P).fg.style.clipPath, 'cropClosed:' + ($('modal').style.display === 'none'), 'uncrop:' + !!q('[data-uncrop]'));
     q('[data-mirror]').click(); await wait(1200); log.push('mirror:' + get(P).flip);
-    q('[data-frreset]').click(); await wait(1200); log.push('reset:' + (get(P).zoom === 1 && get(P).rotate === 0 && !get(P).flip));
+    q('[data-frreset]').click(); await wait(1200); log.push('reset:' + (get(P).zoom === 1 && get(P).rotate === 0 && !get(P).flip && !get(P).crop));
     document.dispatchEvent(new KeyboardEvent('keydown', { key:'z', ctrlKey:true, bubbles:true })); await wait(1500); log.push('undo:' + get(P).flip);
     selectItem(V, true); await wait(1500);
     document.querySelector(`#kept .card[data-id="${CSS.escape(V)}"] [data-f="rotr"]`).click(); await wait(1800);
@@ -1589,7 +1603,8 @@ function mediaFor(it) {
 }
 
 // ---- framing: rotate / mirror / zoom / move / blurred background (same rules as framing.py)
-const FRAME0 = { rotate:0, zoom:1, pos_x:0, pos_y:0, flip:false, background:null };
+const FRAME0 = { rotate:0, zoom:1, pos_x:0, pos_y:0, flip:false, background:null, push:0, crop:null };
+const cropOf = (it) => it.crop || [0, 0, 1, 1];
 const normAngle = (a) => { a %= 360; if (a <= -180) a += 360; else if (a > 180) a -= 360; return Math.round(a * 100) / 100 + 0; };
 const frameOf = (it) => Object.fromEntries(Object.entries(FRAME0).map(([k, v]) => [k, it[k] ?? v]));
 const backdrop = (it) => it.background || (tl.frame && tl.frame.background) || 'black';
@@ -1599,11 +1614,13 @@ const frameSize = () => (tl.output && tl.output.resolution) || [1920, 1080];
 const naturalSize = (fg) => [fg.naturalWidth || fg.videoWidth || 0, fg.naturalHeight || fg.videoHeight || 0];
 function drawFraming(el, it) {
   const fg = el.fg; if (!fg) return;
-  const f = frameOf(it), [nw, nh] = naturalSize(fg), [W, H] = frameSize(), blur = backdrop(it) === 'blur';
+  const f = frameOf(it), [fw, fh] = naturalSize(fg), [W, H] = frameSize(), blur = backdrop(it) === 'blur';
+  const [x0, y0, x1, y1] = cropOf(it), nw = fw * (x1 - x0), nh = fh * (y1 - y0);      // the kept part is the picture
   const q = ((Math.round(normAngle(f.rotate) / 90) % 4) + 4) % 4, tw = q % 2 ? nh : nw, th = q % 2 ? nw : nh;
-  if (!nw || !nh) { Object.assign(fg.style, { left:'0', top:'0', width:'100%', height:'100%', transform:'' }); el.bg.style.display = 'none'; return; }
-  const k = Math.min(W / tw, H / th) * f.zoom, wp = nw * k / W * 100, hp = nh * k / H * 100;
-  Object.assign(fg.style, { width: wp + '%', height: hp + '%', left: ((0.5 + f.pos_x) * 100 - wp / 2) + '%', top: ((0.5 + f.pos_y) * 100 - hp / 2) + '%',
+  if (!nw || !nh) { Object.assign(fg.style, { left:'0', top:'0', width:'100%', height:'100%', transform:'', transformOrigin:'', clipPath:'' }); el.bg.style.display = 'none'; return; }
+  const k = Math.min(W / tw, H / th) * f.zoom, wp = fw * k / W * 100, hp = fh * k / H * 100, mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
+  Object.assign(fg.style, { width: wp + '%', height: hp + '%', left: ((0.5 + f.pos_x) * 100 - wp * mx) + '%', top: ((0.5 + f.pos_y) * 100 - hp * my) + '%',
+    transformOrigin: `${mx * 100}% ${my * 100}%`, clipPath: it.crop ? `inset(${y0 * 100}% ${(1 - x1) * 100}% ${(1 - y1) * 100}% ${x0 * 100}%)` : '',
     transform: `rotate(${f.rotate}deg)${f.flip ? ' scaleX(-1)' : ''}` });
   el.bg.style.display = blur ? 'block' : 'none';
   if (!blur) return;
@@ -1612,7 +1629,7 @@ function drawFraming(el, it) {
   const cover = (x, y, w, h) => {
     const s = Math.max(w / tw, h / th);
     c.save(); c.beginPath(); c.rect(x, y, w, h); c.clip(); c.translate(x + w / 2, y + h / 2); c.rotate(q * Math.PI / 2); if (f.flip) c.scale(-1, 1);
-    try { c.drawImage(fg, -nw * s / 2, -nh * s / 2, nw * s, nh * s); } catch (_) { /* not decoded yet */ }
+    try { c.drawImage(fg, fw * x0, fh * y0, nw, nh, -nw * s / 2, -nh * s / 2, nw * s, nh * s); } catch (_) { /* not decoded yet */ }
     c.restore();
   };
   cover(0, 0, CW, CH);                        // the margin the blur bleeds in from
@@ -1630,7 +1647,8 @@ function fillScreen(list) {
   for (const it of list) {
     const el = mediaFor(it), [nw, nh] = naturalSize(el.fg);
     if (!nw) { missed++; el.fg.addEventListener(it.kind === 'photo' ? 'load' : 'loadedmetadata', () => { const x = tl.items.find(y => y.id === it.id); if (x) fillScreen([x]); }, { once:true }); continue; }
-    Object.assign(it, { zoom: fillZoom(it, nw, nh), pos_x: 0, pos_y: 0 });
+    const [x0, y0, x1, y1] = cropOf(it);
+    Object.assign(it, { zoom: fillZoom(it, nw * (x1 - x0), nh * (y1 - y0)), pos_x: 0, pos_y: 0 });
   }
   if (missed < list.length) { saveSoon(); drawInspector(); }
 }
@@ -1683,11 +1701,13 @@ function framingHtml(it) {
   const now = curTime(), here = now >= it.start && now <= it.start + it.duration;
   return `<h3>Framing ${i('frame_item')}</h3>
     ${here ? '' : '<div class="mut">Not on screen right now. <button data-frjump>Show it</button></div>'}
+    ${field('Crop', `<span class="turns"><button data-crop title="Cut off the edges of the picture">✂ Crop…</button>${it.crop ? '<button data-uncrop title="Show the whole picture again">Undo crop</button>' : ''}</span>`)}
     ${field('Turn', '<span class="turns"><button data-turn="-90" title="Turn left">⟲ 90°</button><button data-turn="90" title="Turn right">⟳ 90°</button><button data-mirror title="Mirror left to right">⇋ mirror' + (f.flip ? ' ✓' : '') + '</button></span>')}
     ${field('Angle °', both('rotate', f.rotate, 1, -180, 180, -180, 180))}
     ${field('Zoom %', both('zoom', Math.round(f.zoom * 100), 5, 25, 800, 25, 400))}
     ${field('Move right %', num('pos_x', Math.round(f.pos_x * 100), 1, -300, 300))}
     ${field('Move down %', num('pos_y', Math.round(f.pos_y * 100), 1, -300, 300))}
+    ${field('Slow zoom in %', num('push', f.push, 1, 0, 30))}
     ${field('Behind it', `<select data-fr="background"><option value="">month default (${monthBg})</option><option value="black" ${f.background === 'black' ? 'selected' : ''}>black</option><option value="blur" ${f.background === 'blur' ? 'selected' : ''}>blurred picture</option></select>`)}
     <div class="turns"><button data-fill title="Zoom in until there are no empty edges">Fill the screen</button><button data-frreset ${isFramed(it) ? '' : 'disabled'}>Reset framing</button></div>`;
 }
@@ -1698,6 +1718,7 @@ function bindFraming(box, it) {
     const v = parseFloat(el.value); if (Number.isNaN(v)) return false;
     if (k === 'rotate') it.rotate = normAngle(v);
     else if (k === 'zoom') it.zoom = clamp(v / 100, .25, 8);
+    else if (k === 'push') it.push = clamp(v, 0, 30);
     else it[k] = clamp(v / 100, -3, 3);
     box.querySelectorAll(`[data-fr="${k}"]`).forEach(o => { if (o !== el) o.value = el.value; });
     return true;
@@ -1707,6 +1728,8 @@ function bindFraming(box, it) {
     el.onchange = () => { if (read(el)) { saveSoon(); drawStoryboard(); } };
   });
   box.querySelectorAll('[data-turn]').forEach(b => b.onclick = () => rotateItems([it], +b.dataset.turn));
+  box.querySelector('[data-crop]').onclick = () => openCrop(it.id);
+  const un = box.querySelector('[data-uncrop]'); if (un) un.onclick = () => { it.crop = null; saveSoon(); drawInspector(); drawStoryboard(); };
   box.querySelector('[data-mirror]').onclick = () => { it.flip = !it.flip; saveSoon(); drawInspector(); drawStoryboard(); };
   box.querySelector('[data-fill]').onclick = () => fillScreen([it]);
   box.querySelector('[data-frreset]').onclick = () => { Object.assign(it, FRAME0); saveSoon(); drawInspector(); drawStoryboard(); };
@@ -1720,6 +1743,8 @@ function thumbTurn(it) {        // the storyboard picture turns and mirrors with
 function framingNote(it) {
   const f = frameOf(it), out = [];
   if (f.rotate) out.push(+f.rotate.toFixed(1) + '°');
+  if (f.crop) out.push('cropped');
+  if (f.push) out.push('slow zoom');
   if (f.flip) out.push('mirrored');
   if (f.zoom !== 1) out.push(Math.round(f.zoom * 100) + '%');
   if (f.pos_x || f.pos_y) out.push('moved');
@@ -1794,7 +1819,10 @@ function renderLive() {
       const it = K[n], el = mediaFor(it), u = t - it.start;
       styleMedia(el, it, extra); used.add(it.id);
       if (it.kind === 'video') syncVideo(el.fg, it, u);
-      if (canFrame(it)) drawFraming(el, it);
+      if (canFrame(it)) {
+        drawFraming(el, it);
+        el.fg.style.scale = el.bg.style.scale = 1 + (it.push || 0) / 100 * clamp(u / it.duration, 0, 1);   // slow zoom
+      }
       const [fi, fo] = itemFades(K, n, tr);
       let fa = 0;
       if (fi > 0 && u < fi) fa = Math.max(fa, 1 - u / fi);
@@ -2467,6 +2495,73 @@ function openTrim(it) {
   $('auto').onclick = () => { it.src_in_auto = true; it.duration_override = null; closeTrim(); saveSoon(); };
   $('trimOk').onclick = () => { it.src_in = parseFloat(A.value); it.src_in_auto = false; it.duration_override = +((parseFloat(B.value) - parseFloat(A.value)) / sp).toFixed(2); closeTrim(); saveSoon(); };
   upd('A'); $('modal').style.display = 'grid';
+}
+// ---- crop: drag the box over the picture; what is inside becomes the picture (framing.py keeps the same part)
+const CROP_MIN = .03;
+// Move one handle (h: some of n s w e, or 'm' = the whole box) by dx, dy, all in fractions of the picture.
+// `ratio` is the wanted width / height in the same fractions (0 = free).
+function cropDrag(b, h, dx, dy, ratio) {
+  let [x0, y0, x1, y1] = b;
+  if (h === 'm') { dx = clamp(dx, -x0, 1 - x1); dy = clamp(dy, -y0, 1 - y1); return [x0 + dx, y0 + dy, x1 + dx, y1 + dy]; }
+  const w = h.includes('w'), e = h.includes('e'), n = h.includes('n'), s = h.includes('s');
+  if (w) x0 = clamp(x0 + dx, 0, x1 - CROP_MIN); if (e) x1 = clamp(x1 + dx, x0 + CROP_MIN, 1);
+  if (n) y0 = clamp(y0 + dy, 0, y1 - CROP_MIN); if (s) y1 = clamp(y1 + dy, y0 + CROP_MIN, 1);
+  if (!ratio) return [x0, y0, x1, y1];
+  const cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2;                       // a side handle grows evenly from the middle
+  const roomX = w ? b[2] : e ? 1 - b[0] : 2 * Math.min(cx, 1 - cx), roomY = n ? b[3] : s ? 1 - b[1] : 2 * Math.min(cy, 1 - cy);
+  let W = (w || e) && (n || s) ? Math.max(x1 - x0, (y1 - y0) * ratio) : (w || e) ? x1 - x0 : (y1 - y0) * ratio;
+  W = Math.min(Math.max(W, CROP_MIN, CROP_MIN * ratio), roomX, roomY * ratio);
+  const H = W / ratio, X = w ? b[2] - W : e ? b[0] : cx - W / 2, Y = n ? b[3] - H : s ? b[1] : cy - H / 2;
+  return [X, Y, X + W, Y + H];
+}
+function cropToRatio(b, ratio) {      // the largest box of that shape around the same middle, about as big as before
+  if (!ratio) return b;
+  const cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2;
+  const W = Math.min(Math.max(b[2] - b[0], (b[3] - b[1]) * ratio), 1, ratio), H = W / ratio;
+  const X = clamp(cx - W / 2, 0, 1 - W), Y = clamp(cy - H / 2, 0, 1 - H);
+  return [X, Y, X + W, Y + H];
+}
+function openCrop(id) {
+  const it = tl.items.find(x => x.id === id); if (!canFrame(it)) return;
+  if (playing) togglePlay();
+  const src = `${encodeURIComponent(cur)}/${enc(isrc(it))}`, turned = it.rotate || it.flip;
+  $('trimbox').innerHTML = `<div class="row"><b>Crop ${esc(it.id.split('/').pop())}</b><button id="cropX">✕</button></div>
+    <div id="cropwrap"><div id="croppic">${it.kind === 'photo' ? `<img src="/img/${src}" draggable="false">` : `<video src="/vproxy/${src}" muted playsinline preload="auto"></video>`}
+      <div id="cropbox">${[['nw', 0, 0], ['n', 50, 0], ['ne', 100, 0], ['e', 100, 50], ['se', 100, 100], ['s', 50, 100], ['sw', 0, 100], ['w', 0, 50]]
+        .map(([h, x, y]) => `<i data-h="${h}" style="left:${x}%;top:${y}%;cursor:${h}-resize"></i>`).join('')}</div></div></div>
+    <div class="mut">Drag the corners or edges; drag inside the box to move it.${turned ? ' Shown before its turn / mirror.' : ''} Your original file is not changed.</div>
+    <div class="row"><span><label>Shape <select id="cropShape"><option value="0">free</option><option value="pic">same as picture</option><option value="${16 / 9}">16:9 (wide)</option><option value="${4 / 3}">4:3</option><option value="1">square</option><option value="${3 / 4}">3:4</option><option value="${9 / 16}">9:16 (phone)</option></select></label>
+      <button id="cropAll">Whole picture</button></span>
+      <span><button id="cropNo">Cancel</button> <button id="cropOk" class="primary">Save crop</button></span></div>`;
+  const pic = $('croppic').firstElementChild, box = $('cropbox');
+  let b = [...cropOf(it)], ratio = 0;
+  const show = () => Object.assign(box.style, { left: b[0] * 100 + '%', top: b[1] * 100 + '%', width: (b[2] - b[0]) * 100 + '%', height: (b[3] - b[1]) * 100 + '%' });
+  if (it.kind === 'video') {
+    pic.onloadedmetadata = () => { pic.currentTime = clamp((it.src_in || 0) + clamp(curTime() - it.start, 0, it.duration) * (it.speed || 1), 0, Math.max(0, (pic.duration || 0) - .05)); };
+    pic.onerror = () => { if (!pic.dataset.fb) { pic.dataset.fb = 1; pic.src = `/media/${src}`; } };
+  }
+  const setShape = () => {
+    const v = $('cropShape').value, [nw, nh] = naturalSize(pic);
+    ratio = v === 'pic' ? 1 : nw ? +v / (nw / nh) : 0; b = cropToRatio(b, ratio); show();
+  };
+  $('cropShape').onchange = setShape;
+  box.onpointerdown = (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault(); e.stopPropagation();
+    const h = e.target.dataset.h || 'm', r = $('croppic').getBoundingClientRect(), from = [...b], X = e.clientX, Y = e.clientY;
+    box.setPointerCapture(e.pointerId);
+    box.onpointermove = (ev) => { b = cropDrag(from, h, (ev.clientX - X) / r.width, (ev.clientY - Y) / r.height, ratio); show(); };
+    box.onpointerup = box.onpointercancel = () => { box.onpointermove = box.onpointerup = box.onpointercancel = null; };
+  };
+  $('cropAll').onclick = () => { $('cropShape').value = '0'; ratio = 0; b = [0, 0, 1, 1]; show(); };
+  $('cropX').onclick = $('cropNo').onclick = closeTrim;
+  $('cropOk').onclick = () => {
+    const x = tl.items.find(y => y.id === id), c = b.map(v => Math.round(clamp(v, 0, 1) * 1e4) / 1e4);
+    closeTrim(); if (!x) return;
+    x.crop = c[0] < .002 && c[1] < .002 && c[2] > .998 && c[3] > .998 ? null : c;
+    saveSoon(); renderLive(); drawInspector(); drawStoryboard();
+  };
+  show(); $('modal').style.display = 'grid';
 }
 function closeTrim() { const v = $('tv'); if (v) v.pause(); $('modal').style.display = 'none'; $('trimbox').innerHTML = ''; trimItem = null; }
 $('modal').addEventListener('click', (e) => { if (e.target.id === 'modal') closeTrim(); });

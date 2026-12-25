@@ -1,13 +1,16 @@
 import json
 import subprocess
 
+import numpy as np
 import pytest
 from PIL import Image
 
 from yearvideo.fakedata import make_song
 from yearvideo.ingest import find_tool
 from yearvideo.monthtitle import LEAD, title_for, video_facts
-from yearvideo.pipeline import build_timeline, load_config, save_timeline
+from yearvideo.pipeline import build_timeline, load_config, replan, save_timeline
+from yearvideo.render import render_month
+from yearvideo.tribute import CLOSING, LINES, OPENING, SECONDS
 from yearvideo.year import build_year
 
 
@@ -27,9 +30,10 @@ def photos(folder, names, color):
 
 
 def pixel(video, t):
-    r = subprocess.run([find_tool("ffmpeg"), "-v", "error", "-ss", str(t), "-i", str(video), "-frames:v", "1", "-vf",
-                        "scale=1:1:flags=area", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, check=True)  # fmt: skip
-    return tuple(r.stdout[:3])
+    """Average colour of the frame at t."""
+    r = subprocess.run([find_tool("ffmpeg"), "-v", "error", "-ss", str(t), "-i", str(video), "-frames:v", "1", "-f",
+                        "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, check=True)  # fmt: skip
+    return tuple(np.frombuffer(r.stdout, np.uint8).reshape(-1, 3).mean(axis=0))
 
 
 def test_only_calendar_months_get_a_title():
@@ -45,13 +49,39 @@ def test_tribute_plan_follows_the_file_names(tmp_path, cfg):
     d = tmp_path / "00-Tribute"
     photos(d, ["2 Vivi.jpg", "1 Nana.jpg", "4-Cersei.jpg", "3_Bubba.jpg"], ["red", "red", "red", "red"])  # look-alikes are kept
     tl = build_timeline(d, cfg)
-    assert [c["text"] for c in tl["captions"]] == ["Nana", "Vivi", "Bubba", "Cersei"]
-    assert [i["duration"] for i in tl["items"] if i["keep"]] == [5.0] * 4
-    assert tl["total"] == pytest.approx(20)
-    for c, i in zip(tl["captions"], tl["items"], strict=True):
-        assert i["start"] <= c["start"] < c["end"] <= i["start"] + 5
-    clip = tl["audio_clips"][0]
-    assert clip["src_out"] - clip["src_in"] == pytest.approx(20) and clip["fade_out"] == 4
+    assert [c["text"] for c in tl["captions"]] == [*LINES, "Nana", "Vivi", "Bubba", "Cersei"]
+    kept = [i for i in tl["items"] if i["keep"]]
+    assert [i["kind"] for i in kept] == ["card", *["photo"] * 4, "card"]  # black, the photos, black
+    assert [i["duration"] for i in kept[1:-1]] == [SECONDS] * 4
+    assert tl["total"] == pytest.approx(OPENING + 4 * SECONDS + CLOSING)
+    for c, i in zip(tl["captions"][2:], kept[1:-1], strict=True):
+        assert i["start"] <= c["start"] < c["end"] <= i["start"] + SECONDS
+    assert tl["audio_clips"][0]["fade_out"] == 6
+
+
+def test_slow_zoom_moves_towards_the_picture(tmp_path, cfg):
+    d = tmp_path / "01-October"
+    photos(d, ["a.jpg"], ["black"])
+    im = Image.new("RGB", (320, 180), "black")
+    im.paste("white", (80, 45, 240, 135))  # a centred white box, a quarter of the frame
+    im.save(d / "photos" / "a.jpg", quality=95)
+    tl = build_timeline(d, cfg)
+    tl["fade"].update(video_in=0, video_out=0)
+    tl["items"][0].update(push=20, duration_override=3.0)
+    out = render_month(replan(tl), d, d / "month.mp4")
+    first, last = pixel(out, 0)[0], pixel(out, 2.8)[0]
+    assert first == pytest.approx(255 / 4, abs=6)
+    assert last == pytest.approx(255 / 4 * 1.187**2, abs=7)
+
+
+def test_photos_fade_to_true_black(tmp_path, cfg):
+    d = tmp_path / "01-October"
+    photos(d, ["a.jpg"], [(200, 60, 60)])
+    tl = build_timeline(d, cfg)
+    tl["items"][0].update(fade_in=2.0, duration_override=4.0)
+    out = render_month(replan(tl), d, d / "month.mp4")
+    assert max(pixel(out, 0)) < 3  # not dark grey
+    assert pixel(out, 3) == pytest.approx((200, 60, 60), abs=6)
 
 
 def test_year_has_titles_and_keeps_months_untouched(tmp_path, cfg):

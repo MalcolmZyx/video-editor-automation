@@ -22,7 +22,16 @@ import yaml
 
 from .cache import FileCache
 from .dedupe import dedupe_photos
-from .framing import BACKGROUNDS, BLUR_RANGE, ITEM_DEFAULTS, POS_RANGE, ZOOM_RANGE, normal_angle
+from .framing import (
+    BACKGROUNDS,
+    BLUR_RANGE,
+    ITEM_DEFAULTS,
+    POS_RANGE,
+    PUSH_RANGE,
+    ZOOM_RANGE,
+    normal_angle,
+    normal_crop,
+)
 from .ingest import scan_month
 from .moments import pick_start, score_video
 from .music import analyze_track
@@ -391,7 +400,7 @@ def build_timeline(month_dir: Path, cfg: dict, mode: str | None = None, library:
         tl["tracks"].append(_analyse_one(month_dir, ref))
         tl["music"]["playlist"].append(ref)
     if is_tribute(month_dir.name):
-        arrange(tl, make_caption)
+        arrange(tl, make_caption, make_card)
     return replan(tl)
 
 
@@ -447,6 +456,8 @@ def sanitize(tl: dict) -> None:
         i["pos_x"] = _num(i.get("pos_x"), *POS_RANGE, 0.0)
         i["pos_y"] = _num(i.get("pos_y"), *POS_RANGE, 0.0)
         i["flip"] = i.get("flip") is True
+        i["push"] = _num(i.get("push"), *PUSH_RANGE, 0.0)
+        i["crop"] = normal_crop(i.get("crop"))
         i["background"] = i.get("background") if i.get("background") in BACKGROUNDS else None
     frame = tl.get("frame")
     if frame is not None:

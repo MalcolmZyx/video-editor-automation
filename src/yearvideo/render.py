@@ -21,7 +21,7 @@ from pathlib import Path
 from PIL import Image, ImageOps
 
 from .combine import resolve_src
-from .framing import framing, framing_filter
+from .framing import EVEN, framing, framing_filter, push_filter
 from .ingest import _video_info, find_tool
 from .overlays import make_caption_image, make_card_image
 from .pipeline import item_speed, item_src, song_path
@@ -341,7 +341,7 @@ def render_month(
             if count_f > 0:
                 length = count_f / fps
                 inp, pre, extra = inputs_for(n, u0, length + spare)
-                vf = pre + picture(n) + extra
+                vf = pre + picture(n) + push_filter(it, u0, fps) + f",{EVEN}" + extra
                 f_in, f_out = month_fades(tl, it, n, count)
                 f_in = 0.0 if t_in else min(f_in, length)
                 f_out = 0.0 if t_out else min(f_out, length)
@@ -361,8 +361,8 @@ def render_month(
                 a_in, a_pre, a_x = inputs_for(n, it["duration"] - a * secs, secs + spare)
                 b_in, b_pre, b_x = inputs_for(n + 1, -a * secs, secs + spare)
                 graph = (
-                    f"[0:v]{a_pre}{picture(n, 'a')}{a_x},setpts=PTS-STARTPTS[a];"
-                    f"[1:v]{b_pre}{picture(n + 1, 'b')}{b_x},setpts=PTS-STARTPTS[b];"
+                    f"[0:v]{a_pre}{picture(n, 'a')}{push_filter(it, it['duration'] - a * secs, fps)}{a_x},{EVEN},setpts=PTS-STARTPTS[a];"
+                    f"[1:v]{b_pre}{picture(n + 1, 'b')}{push_filter(items[n + 1], -a * secs, fps)}{b_x},{EVEN},setpts=PTS-STARTPTS[b];"
                     f"[a][b]xfade=transition={typ}:duration={secs:.3f}:offset=0,format=yuv420p[v]"
                 )
                 tclip = work / f"trans_{n:04d}.mp4"

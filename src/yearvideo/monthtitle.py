@@ -17,6 +17,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps
 
 from .fonts import load_font, resolve_font
+from .framing import EVEN
 from .ingest import find_tool
 from .titlecard import month_title
 
@@ -28,9 +29,6 @@ STYLE = 1  # raise when the look changes, so finished pieces are made again
 NAME_FONTS = ("segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf")
 SUB_FONTS = ("segoeui.ttf", "arial.ttf", "DejaVuSans.ttf")
 
-# Months mix full-range photos with limited-range video. One range and colour matrix for the whole file keeps
-# brightness steady in every player. `scale` holds no history, so a mid-file change of format can't upset it.
-EVEN = "scale=out_range=tv:out_color_matrix=bt709,format=yuv420p,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709"
 COLOR_TAGS = ["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
 
 

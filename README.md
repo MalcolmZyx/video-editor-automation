@@ -128,12 +128,16 @@ pictures, they all move together and keep their order.
 Videos have a **speed** (0.25× slow motion to 4× fast) on their storyboard card and in the right-hand panel. A sped-up
 clip shows the same footage in less time and its sound follows the speed. Photos and colour cards have no speed.
 
-### Rotate, zoom, move, mirror and blurred background
+### Crop, rotate, zoom, move, mirror and blurred background
 Every photo and video can be reframed. Its storyboard card has turn-left / turn-right buttons and **adjust…**, which
 opens the **Framing** controls in the right-hand panel: 90° turns, mirror, any angle (to straighten), zoom 25–800%,
 position, and what shows **behind it** (black, or a blurred and darkened copy of the same picture). **Fill the screen**
 zooms just far enough to hide every empty edge. In the live preview, drag the picture to move it; once it is selected,
 the mouse wheel zooms. With several items selected you can turn, zoom, fill or set the background for all of them.
+
+**✂ Crop…** (first in the Framing controls) opens the whole picture with a box to drag: corners, edges, or the whole
+box, freely or in a fixed shape (16:9, square, phone…). What you keep then behaves as if it were the whole picture. The
+original file is never changed, and *Undo crop* brings everything back.
 
 To blur the black bars everywhere at once (vertical phone videos, for example), open **Month settings → Picture
 background** and choose *blurred copy of the picture*; individual items can still override it. Items you have not
@@ -159,8 +163,9 @@ picture and stay on screen for its first moments. `month.mp4` files are never ch
 `.year_parts` so only changed months are made again. Turn titles off with `year: month_titles: false` in
 `config/default.yaml`.
 
-A folder with "tribute" in its name (e.g. `00-Tribute`, which sorts before `01-...`) starts out as a tribute: each photo
-shows for 5 seconds with its name under it, over the song in its `music` folder. Name the photos in order:
+A folder with "tribute" in its name (e.g. `00-Tribute`, which sorts before `01-...`) starts out as a tribute: an opening
+line on black, then each photo for 10 seconds with its name under it, fading through black, over the song in its `music`
+folder. Name the photos in order:
 `1 Nana.jpg`, `2 Vivi.jpg`, ... Everything can then be changed in the editor like any month.
 
 ## Safety

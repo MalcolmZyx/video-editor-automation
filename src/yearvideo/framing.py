@@ -2,6 +2,7 @@
 
 The editor's live preview (ui.html, drawFraming) follows the same rules:
 
+0. keep only the `crop` part of the picture, if one is set: from here on that part is the picture;
 1. mirror the picture, then rotate it by the nearest quarter turn;
 2. scale that to fit inside the frame, times `zoom`;
 3. rotate by whatever angle is left over (straightening), without changing the size;
@@ -15,12 +16,22 @@ from __future__ import annotations
 import math
 
 BACKGROUNDS = ("black", "blur")
-ITEM_DEFAULTS = {"rotate": 0.0, "zoom": 1.0, "pos_x": 0.0, "pos_y": 0.0, "flip": False, "background": None}
+ITEM_DEFAULTS = {"rotate": 0.0, "zoom": 1.0, "pos_x": 0.0, "pos_y": 0.0, "flip": False, "background": None, "push": 0.0,
+                 "crop": None}  # fmt: skip
 ZOOM_RANGE = (0.25, 8.0)
 POS_RANGE = (-3.0, 3.0)
 BLUR_RANGE = (0.25, 3.0)
+PUSH_RANGE = (0.0, 30.0)  # a slow zoom while the item is on screen, in % by its end
 BLUR_SIGMA = 0.03  # blur radius at strength 1, as a fraction of the frame height
 BLUR_DIM = 0.7  # the blurred backdrop is darkened so the picture stands out
+# Photos arrive full-range and most videos limited-range. One range and colour matrix for everything keeps
+# brightness steady in every player, and makes fades end in true black. `scale` holds no history, so a change of
+# format in the middle of a file can't upset it.
+EVEN = (
+    "scale=out_range=tv:out_color_matrix=bt709,format=yuv420p,"
+    "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709"
+)
+CROP_MIN = 0.03  # the smallest part of the picture, per side, that a crop may keep
 _SHRINK = 4  # the backdrop is blurred at a quarter of the size: same look, far less work
 
 
@@ -34,6 +45,24 @@ def normal_angle(deg: float) -> float:
     return round(a, 2) + 0.0
 
 
+def normal_crop(c) -> list[float] | None:
+    """A crop as [left, top, right, bottom], each 0..1 of the upright picture; None when it keeps everything."""
+    if not isinstance(c, (list, tuple)) or len(c) != 4:
+        return None
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in c):
+        return None
+    x0, y0, x1, y1 = (round(min(1.0, max(0.0, float(v))), 4) for v in c)
+    if x1 - x0 < CROP_MIN or y1 - y0 < CROP_MIN or [x0, y0, x1, y1] == [0, 0, 1, 1]:
+        return None
+    return [x0, y0, x1, y1]
+
+
+def crop_box(c: list[float], sw: int, sh: int) -> tuple[int, int, int, int]:
+    """The crop in whole pixels of a sw x sh picture: width, height, x, y."""
+    x, y = min(sw - 1, round(c[0] * sw)), min(sh - 1, round(c[1] * sh))
+    return max(1, round(c[2] * sw) - x), max(1, round(c[3] * sh) - y), x, y
+
+
 def framing(tl: dict, it: dict) -> dict | None:
     """The item's framing with the month's background filled in; None when it is just "fit on black"."""
     if it.get("kind") not in ("photo", "video"):
@@ -43,8 +72,25 @@ def framing(tl: dict, it: dict) -> dict | None:
     f["background"] = f["background"] or month.get("background") or "black"
     f["blur"] = month.get("blur", 1.0)
     plain = (not f["rotate"] and f["zoom"] == 1 and not f["pos_x"] and not f["pos_y"]
-             and not f["flip"] and f["background"] == "black")  # fmt: skip
+             and not f["flip"] and f["background"] == "black" and not f["crop"])  # fmt: skip
     return None if plain else f
+
+
+def push_filter(it: dict, offset: float, fps: int) -> str:
+    """The slow zoom towards the picture's centre, for a piece starting `offset` seconds into the item ('' = none).
+
+    `perspective` samples between pixels, so a movement this slow stays smooth instead of ticking pixel by pixel.
+    """
+    push = it.get("push") or 0.0
+    if not push or it.get("kind") not in ("photo", "video"):
+        return ""
+    z = f"(1+{push / 100:.4f}*min(max((on+{offset * fps:.2f})/{max(1.0, it['duration'] * fps):.2f},0),1))"
+    cx, cy = 0.5 + it.get("pos_x", 0.0), 0.5 + it.get("pos_y", 0.0)
+    x0, x1 = f"W*{cx:.4f}*(1-1/{z})", f"W*({cx:.4f}+{1 - cx:.4f}/{z})"
+    y0, y1 = f"H*{cy:.4f}*(1-1/{z})", f"H*({cy:.4f}+{1 - cy:.4f}/{z})"
+    corners = ":".join(f"{k}='{v}'" for k, v in zip(("x0", "y0", "x1", "y1", "x2", "y2", "x3", "y3"),
+                                                     (x0, y0, x1, y0, x0, y1, x1, y1), strict=True))  # fmt: skip
+    return f",perspective={corners}:interpolation=cubic:sense=source:eval=frame"
 
 
 def place(sw: int, sh: int, w: int, h: int, f: dict) -> dict:
@@ -86,8 +132,12 @@ def framing_filter(f: dict, source: tuple[int, int], w: int, h: int, fps: int, t
 
     `tag` keeps the internal link names unique when two of these share one filter graph.
     """
+    cut = []
+    if f.get("crop"):
+        cw, ch, x, y = crop_box(f["crop"], *source)
+        cut, source = [f"format=rgba,crop={cw}:{ch}:{x}:{y}:exact=1"], (cw, ch)  # rgba: odd positions stay exact
     p = place(*source, w, h, f)
-    turn = (["hflip"] if f["flip"] else []) + {0: [], 1: ["transpose=clock"], 2: ["hflip", "vflip"], 3: ["transpose=cclock"]}[p["quarter"]]
+    turn = cut + (["hflip"] if f["flip"] else []) + {0: [], 1: ["transpose=clock"], 2: ["hflip", "vflip"], 3: ["transpose=cclock"]}[p["quarter"]]
     head = "".join(f"{x}," for x in turn)
     if f["background"] == "blur":
         bw, bh = max(2, w // _SHRINK), max(2, h // _SHRINK)
