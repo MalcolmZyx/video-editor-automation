@@ -20,6 +20,7 @@ from pathlib import Path
 
 import yaml
 
+from . import message
 from .cache import FileCache
 from .dedupe import dedupe_photos
 from .framing import (
@@ -401,6 +402,8 @@ def build_timeline(month_dir: Path, cfg: dict, mode: str | None = None, library:
         tl["music"]["playlist"].append(ref)
     if is_tribute(month_dir.name):
         arrange(tl, make_caption, make_card)
+    if message.is_message(month_dir.name):
+        message.arrange(tl)
     return replan(tl)
 
 

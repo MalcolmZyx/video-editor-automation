@@ -23,7 +23,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from PIL import Image, ImageOps
 
-from . import taste, themes, vision
+from . import message, taste, themes, vision
 from .combine import combine, combined_sources, is_combined, uncombine
 from .fonts import list_fonts, resolve_font
 from .ingest import PHOTO_EXT, VIDEO_EXT, find_tool, is_own_output
@@ -53,6 +53,7 @@ from .year import build_year, month_folders
 UI = Path(__file__).with_name("ui.html")
 THUMB = (320, 180)
 CHUNK = 1 << 20
+MAX_TAKE = 4 << 30  # bytes; far more than any message to camera
 
 
 def is_month_dir(d: Path) -> bool:
@@ -595,6 +596,56 @@ class App:
         self.year_state = {"status": "running", "error": None, "done": 0, "total": 0, "current": "", "phase": "starting"}
         threading.Thread(target=work, daemon=True).start()
 
+    def _year_only(self) -> None:
+        if self.single:
+            raise ValueError("open the whole year folder to record a message for the end of the year video")
+
+    def takes(self) -> dict:
+        if self.single:
+            return {"single": True, "takes": [], "scripts": {"texts": {}, "current": ""}, "section": None}
+        section = message.section_dir(self.root).name
+        return {"single": False, "takes": message.takes(self.root), "scripts": message.scripts(self.root),
+                "section": section if section in self.months else None}  # fmt: skip
+
+    def store_take(self, stream, length: int) -> dict:
+        """Write a recording to disk as it arrives, then convert it."""
+        self._year_only()
+        if not 0 < length <= MAX_TAKE:
+            raise ValueError("the recording is empty or too large")
+        raw = message.new_take(self.root)
+        left = length
+        with raw.open("wb") as f:
+            while left > 0 and (chunk := stream.read(min(CHUNK, left))):
+                f.write(chunk)
+                left -= len(chunk)
+        if left:
+            raw.unlink()
+            raise ValueError("the recording did not arrive completely; try saving it again")
+        return message.finish_take(raw)
+
+    def use_take(self, name: str) -> str:
+        """Make a take the message at the end of the year video, in the place of any earlier one."""
+        self._year_only()
+        section, old = message.place_file(self.root, name)
+        rv = self.months.get(section.name) or Review(section)
+        rv.unassigned_root = self.unassigned
+        mine = f"videos/{name}.mp4"
+        if rv.path.exists():  # keep whatever else was added to the section (a song, captions, more pictures)
+            with rv.lock:
+                tl = load_timeline(rv.path)
+                ids = [i["id"] for i in tl["items"]]
+                if mine not in ids:
+                    at = next((n for n, i in enumerate(tl["items"]) if i["kind"] != "card" and item_src(i) in old), len(ids))
+                    before = next((i["id"] for i in tl["items"][at:] if i["kind"] == "card" or item_src(i) not in old), None)
+                    tl = refresh_timeline(tl, section)
+                    message.whole(next(i for i in tl["items"] if i["id"] == mine))
+                    rv._write(replan(rv.place(tl, [mine], before)))
+        self.months = {d.name: rv if d == section else self.months.get(d.name) or Review(d) for d in month_folders(self.root)}
+        for r in self.months.values():
+            r.unassigned_root = self.unassigned
+        rv.timeline()
+        return section.name
+
     def get(self, name: str | None) -> Review | None:
         return self.months.get(name) if name else next(iter(self.months.values()))
 
@@ -672,6 +723,11 @@ def make_handler(app: App):
                 elif u.path == "/api/year_status":
                     self._json({**app.year_state, "single": app.single,
                                 "year_mtime": (app.root / "year.mp4").stat().st_mtime if (app.root / "year.mp4").exists() else None})  # fmt: skip
+                elif u.path == "/api/takes":
+                    self._json(app.takes())
+                elif u.path.startswith("/take/"):
+                    f = None if app.single else message.take_path(app.root, unquote(u.path[6:]))
+                    self._file(f) if f else self._send(404, b"", "text/plain")
                 elif rv is None:
                     self._send(404, b"", "text/plain")
                 elif u.path == "/api/timeline":
@@ -727,7 +783,19 @@ def make_handler(app: App):
             except Exception as e:  # noqa: BLE001 - report to the browser instead of dropping the connection
                 self._json({"error": str(e)}, 500)
 
+        def _recording(self):
+            """A take from the Record tab. Like JSON, this content type can't be sent by another site's page."""
+            try:
+                self._json(app.store_take(self.rfile, int(self.headers.get("Content-Length") or 0)))
+            except Exception as e:  # noqa: BLE001 - report to the browser instead of dropping the connection
+                self.close_connection = True
+                self._json({"error": str(e)}, 500)
+
         def do_POST(self):
+            if self._local() and self.path.split("?")[0] == "/api/take_upload":
+                if self.headers.get("Content-Type") != "application/octet-stream":
+                    return self._send(403, b"", "text/plain")
+                return self._recording()
             if not self._local() or "application/json" not in (self.headers.get("Content-Type") or ""):
                 return self._send(403, b"", "text/plain")
             u = urlparse(self.path)
@@ -810,6 +878,18 @@ def make_handler(app: App):
                     else:
                         name = app.combine(body.get("months", []))
                         self._json({"months": app.month_list(), "name": name})
+                elif u.path == "/api/take":
+                    app._year_only()
+                    act, name, section = body.get("action"), str(body.get("name") or ""), None
+                    if act == "use":
+                        section = app.use_take(name)
+                    elif act == "delete":
+                        message.delete_take(app.root, name)
+                    elif act == "scripts":
+                        message.save_scripts(app.root, dict(body["texts"]), body.get("current") or "")
+                    else:
+                        return self._json({"error": "unknown action"}, 400)
+                    self._json({**app.takes(), "used_in": section})
                 elif u.path == "/api/year":
                     app.build_year()
                     self._json(app.year_state)

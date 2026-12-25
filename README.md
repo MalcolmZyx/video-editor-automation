@@ -168,6 +168,13 @@ line on black, then each photo for 10 seconds with its name under it, fading thr
 folder. Name the photos in order:
 `1 Nana.jpg`, `2 Vivi.jpg`, ... Everything can then be changed in the editor like any month.
 
+## Recording a message
+The **🎥 Record** tab films you with your webcam for a message that plays at the very end of the year video. Write or
+paste what you want to say; it scrolls near the camera at reading speed while you record, and is never in the picture
+itself. Every take is saved in `<year>/.takes` as soon as you stop. Watch them, press **Use this** on the best one, and
+it becomes the last section (`13-Message`), with its own sound and soft fades. Choosing another take replaces it. The
+section opens in the editor like any month, so you can trim it, crop it, or add quiet music under your voice.
+
 ## Safety
 
 Every save is atomic with a `.bak` copy, edits are also kept as a draft in the browser, and a save that fails is
